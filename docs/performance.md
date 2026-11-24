@@ -76,6 +76,8 @@ On ESP32 only 3x3 depthwise runs on MAC16. The other filters run the generic ker
 
 ## Fully Connected
 
+Optimized is the plain fully connected path, and Cores is how many cores that path uses after `esp_nn_dual_core_enable()`.
+
 | Chip | Data info | ANSI C | Optimized | Ratio | Cores | Memory |
 | ---- | --------- | -----: | --------: | ----: | ----: | ------ |
 | ESP32-S3 | len: 271, ch = 3, non-zero input offset | 8448 | 1589 | 5.32 | 1 | Internal |
@@ -85,6 +87,25 @@ On ESP32 only 3x3 depthwise runs on MAC16. The other filters run the generic ker
 | ESP32-P4 | len: 384, ch = 512, non-zero input offset | 1823280 | 128593 | 14.18 | 1 | Internal |
 | ESP32-P4 | len: 384, ch = 512, non-zero input offset | 1823374 | 71370 | 25.55 | 2 | Internal |
 | ESP32-S31 | len: 271, ch = 3, non-zero input offset | 7547 | 1475 | 5.11 | 1 | Internal |
+
+### Batched Fully Connected (plain batch)
+
+Optimized is the plain fully connected batch path, and Cores is how many cores that path uses after `esp_nn_dual_core_enable()`.
+
+| Chip | Data info | ANSI C | Optimized | Ratio | Cores | Memory |
+| ---- | --------- | -----: | --------: | ----: | ----: | ------ |
+| ESP32-S3 | batch: 16, len: 64, ch: 64 | 753611 | 95327 | 7.91 | 2 | Internal |
+| ESP32-S3 | batch: 32, len: 64, ch: 128 | 3012456 | 359442 | 8.38 | 2 | Internal |
+| ESP32-S3 | batch: 4, len: 128, ch: 192 | 1056287 | 89943 | 11.74 | 2 | Internal |
+| ESP32-S3 | batch: 4, len: 128, ch: 200 | 1100287 | 93523 | 11.76 | 2 | Internal |
+| ESP32-S3 | batch: 48, len: 160, ch: 32 | 2606325 | 151505 | 17.20 | 2 | Internal |
+| ESP32-S3 | batch: 64, len: 128, ch: 256 | 22531792 | 1501177 | 15.01 | 2 | Internal |
+| ESP32-P4 | batch: 16, len: 64, ch: 64 | 667954 | 48461 | 13.78 | 2 | Internal |
+| ESP32-P4 | batch: 32, len: 64, ch: 128 | 2671799 | 173801 | 15.37 | 2 | Internal |
+| ESP32-P4 | batch: 4, len: 128, ch: 192 | 942804 | 52355 | 18.01 | 2 | Internal |
+| ESP32-P4 | batch: 4, len: 128, ch: 200 | 982545 | 54267 | 18.11 | 2 | Internal |
+| ESP32-P4 | batch: 48, len: 160, ch: 32 | 2330483 | 85500 | 27.26 | 2 | Internal |
+| ESP32-P4 | batch: 64, len: 128, ch: 256 | 20113829 | 815257 | 24.67 | 2 | Internal |
 
 ### Batched Fully Connected (Weight Zero-Point 0)
 
