@@ -383,6 +383,9 @@ void esp_nn_max_pool_s8_test()
     run_max_pool_test(4200, 1, 48, 4200, 1, 1, 1, 0, 0, iter++);    /* 1x4200 window */
     /* 40 channels: 3 blocks, the last one overlapping the one before */
     run_max_pool_test(4200, 1, 40, 4200, 1, 1, 1, 0, 0, iter++);    /* 1x4200 window */
+    /* A 4200x2 window on 40 channels takes the 3-block window path, with the
+     * last block overlapping the one before. 1xK windows run as lines. */
+    run_max_pool_test(4200, 2, 40, 4200, 2, 1, 1, 0, 0, iter++);    /* 4200x2 window */
     max_pool_peak_last = false;
 #endif
 }
