@@ -5,7 +5,7 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ## [Unreleased]
 
-## [1.6.0]
+## [1.6.0] - 2026-11-27
 
 Faster kernels on every chip, and fixes for ESP32-P4 before rev v3.
 Cycle counts per chip are in [docs/performance.md](docs/performance.md).
@@ -65,12 +65,13 @@ Cycle counts per chip are in [docs/performance.md](docs/performance.md).
   - ESP32-S3: elementwise multiply;
   - ESP32-P4 and ESP32-S31: max pooling.
 - Softmax: no signed shifts into the sign bit (#55).
+- ESP32-S3: elementwise add with aligned inputs and an output that is not 8-byte aligned wrote the output up to 7 bytes early, over the bytes before it (#73).
 
 ### CI
 
 - The emulator tests run on the latest esp-emu, and cover ESP32-S3.
 
-Thanks to James Lavrenz (@jameslavrenz), Alix Anneraud (@AlixANNERAUD), and Léa Guechoum (@Learistocats), whose multiply sweep test is from #64.
+Thanks to James Lavrenz (@jameslavrenz), Alix Anneraud (@AlixANNERAUD), and Léa Guechoum (@Learistocats), whose multiply sweep test is from #64 and who fixed the ESP32-S3 add in #73.
 
 ## [1.5.0] - 2026-11-11
 
