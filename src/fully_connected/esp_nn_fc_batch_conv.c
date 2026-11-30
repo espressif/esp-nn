@@ -42,10 +42,9 @@ enum {
 /* ESP32-P4 floors. A row shorter than 8 or fewer than 4 outputs stay off
  * this path. On one core the 1x1 wins from a batch of 16: that is one
  * 16-pixel batch of the PIE 1x1, and smaller batches lose to the
- * weight-stationary fully connected kernel. With the worker active the
- * 1x1 splits its rows from a batch of 4, and then wins from 32 outputs.
- * Sweep: 1280 shapes (batch 2-64, row 8-256, outputs 4-256), worker off
- * and on, on esp-emu and checked on a rev v3.2 board.
+ * weight-stationary fully connected kernel. The same batch of 16 holds
+ * with the worker active. Below it the two-core fully connected split is
+ * faster, checked on a rev v3.2 board at 400 MHz.
  *
  * ESP32-S31 uses the same PIE kernels and these floors. It was not swept:
  * no S31 board was available. The P4 numbers are the starting point, and a
@@ -54,8 +53,6 @@ enum {
  * be slower than that other kernel. */
 enum {
     ESP_NN_FC_P4_MIN_BATCH = 16,
-    ESP_NN_FC_P4_DUAL_MIN_BATCH = 4,
-    ESP_NN_FC_P4_DUAL_MIN_OUT = 32,
     ESP_NN_FC_P4_MIN_ROW = 8,
     ESP_NN_FC_P4_MIN_OUT = 4,
 };
@@ -102,9 +99,7 @@ static int fc_conv_shape_wins(int32_t batches, uint16_t row_len,
     if (batches >= ESP_NN_FC_P4_MIN_BATCH) {
         return 1;
     }
-    return batches >= ESP_NN_FC_P4_DUAL_MIN_BATCH &&
-            out_channels >= ESP_NN_FC_P4_DUAL_MIN_OUT &&
-            esp_nn_dual_core_active();
+    return 0;
 #else
 #error "esp_nn_fc_batch_conv.c is built only for the optimized S3 and PIE targets"
 #endif
@@ -145,7 +140,7 @@ static int fc_scratch_fits(int bytes, const void *scratch, size_t scratch_size)
  * is also required, and the convolution can still decline the split and
  * finish on one core. On P4 and S31 a row shorter than 8 or fewer than 4
  * outputs stay on fully connected. Otherwise a batch of 16 takes the 1x1.
- * With a live worker, a batch of 4 with at least 32 outputs takes it too. */
+ * The same batch of 16 holds with the worker active. */
 int esp_nn_fc_per_ch_s8_batch_via_conv(const int8_t *input_data,
                                     const int32_t input_offset,
                                     const uint16_t row_len,

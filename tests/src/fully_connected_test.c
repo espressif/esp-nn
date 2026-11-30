@@ -1151,8 +1151,7 @@ static int fc_1x1_no_conv(const int8_t *input, int32_t input_offset,
  * length is not a multiple of 8 stays on fully connected even when the
  * worker is active. On P4 and S31 a row shorter than 8 or fewer than 4
  * outputs stay on fully connected. Otherwise a batch of 16 takes the 1x1,
- * and with the worker on, a batch of 4 with at least 32 outputs takes it
- * too. Scratch mode is 0 none,
+ * with the worker on or off. Scratch mode is 0 none,
  * 1 a scratch argument of the required size, 2 one byte short, 3 only the
  * convolution setter, which the scratch batch call does not read. */
 static void fc_1x1_arm(int scratch_mode, void *scratch, int scratch_bytes,
@@ -1193,8 +1192,8 @@ void esp_nn_fully_connected_per_ch_s8_batch_1x1_test(void)
     } cfg[] = {
         { "m16_k64_n64",       16,  64,  64, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m32_k64_n128",      32,  64, 128, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
-        { "m4_k128_n192",       4, 128, 192, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1 },
-        { "m4_k128_n200",       4, 128, 200, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1 },
+        { "m4_k128_n192",       4, 128, 192, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1 },
+        { "m4_k128_n200",       4, 128, 200, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1 },
         { "m16_k128_n200",     16, 128, 200, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m64_k128_n256",     64, 128, 256, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m48_k160_n32",      48, 160,  32,   5, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
