@@ -27,7 +27,7 @@ Speedup of the optimized s8 kernels over the portable ANSI C ones (cycles, ANSI 
 | Convolution 1x1 | input 8x8, filter 16x1x1x16 | 17.86 | 19.41 | 20.31 |
 | Depthwise conv 3x3 | input 18x18, filter 1x3x3x16 | 13.18 | 29.56 | 29.39 |
 | Depthwise conv 5x5 | input 12x12, filter 8x5x5x4 | 4.91 | 1.81 | 1.79 |
-| Fully connected | length 271, 3 outputs | 5.32 | 5.01 | 5.11 |
+| Fully connected | length 271, 3 outputs | 10.97 | 5.01 | 5.11 |
 | Elementwise add | 1615 elements, TFLite parameters | 4.63 | 7.52 | 7.56 |
 | Elementwise multiply | 1615 elements | 17.39 | 7.73 | 7.86 |
 | Channel broadcast multiply | 49 positions x 576 channels | 14.08 | 7.74 | 7.97 |
@@ -54,15 +54,15 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 10980ms        | 388ms       | 253ms                  |
-    | ESP32-S3 | 240MHz   | 26679ms        | 729ms       | 690ms                  |
+    | ESP32-P4 | 400MHz   | 10898ms        | 155ms       | 132ms                  |
+    | ESP32-S3 | 240MHz   | 26620ms        | 329ms       | 260ms                  |
 
   * **YOLO11n** (INT8 quantized, 192x192x3, 80 classes, object detection)
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 52240ms        | 620ms       | 417ms                  |
-    | ESP32-S3 | 240MHz   | 130753ms       | 1253ms      | 1053ms                 |
+    | ESP32-P4 | 400MHz   | 51180ms        | 318ms       | 254ms                  |
+    | ESP32-S3 | 240MHz   | 130655ms       | 722ms       | 568ms                  |
 
 > **Note**:
   - The above is time taken for execution of the `invoke()` call

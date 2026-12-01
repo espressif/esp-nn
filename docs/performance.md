@@ -78,9 +78,9 @@ On ESP32 only 3x3 depthwise runs on MAC16. The other filters run the generic ker
 
 | Chip | Data info | ANSI C | Optimized | Ratio | Cores | Memory |
 | ---- | --------- | -----: | --------: | ----: | ----: | ------ |
-| ESP32-S3 | len: 271, ch = 3, non-zero input offset | 8448 | 1589 | 5.32 | 1 | Internal |
-| ESP32-S3 | len: 384, ch = 512, non-zero input offset | 2007118 | 171671 | 11.69 | 1 | Internal |
-| ESP32-S3 | len: 384, ch = 512, non-zero input offset | 2007118 | 106005 | 18.93 | 2 | Internal |
+| ESP32-S3 | len: 271, ch = 3, non-zero input offset | 8447 | 770 | 10.97 | 1 | Internal |
+| ESP32-S3 | len: 384, ch = 512, non-zero input offset | 2007117 | 47332 | 42.41 | 1 | Internal |
+| ESP32-S3 | len: 384, ch = 512, non-zero input offset | 2007117 | 34818 | 57.65 | 2 | Internal |
 | ESP32-P4 | len: 271, ch = 3, non-zero input offset | 7572 | 1510 | 5.01 | 1 | Internal |
 | ESP32-P4 | len: 384, ch = 512, non-zero input offset | 1823280 | 128593 | 14.18 | 1 | Internal |
 | ESP32-P4 | len: 384, ch = 512, non-zero input offset | 1823374 | 71370 | 25.55 | 2 | Internal |
