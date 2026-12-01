@@ -388,4 +388,11 @@ void esp_nn_max_pool_s8_test()
     run_max_pool_test(4200, 2, 40, 4200, 2, 1, 1, 0, 0, iter++);    /* 4200x2 window */
     max_pool_peak_last = false;
 #endif
+
+    /* 5x5 sliding-window pooling with stride 1 and SAME padding */
+    run_max_pool_test(12, 12, 128, 5, 5, 1, 1, 2, 2, iter++);
+    run_max_pool_test(16, 8, 32, 5, 5, 1, 1, 2, 2, iter++);
+    run_max_pool_test(5, 5, 16, 5, 5, 1, 1, 2, 2, iter++);
+    /* The same geometry takes the reference with activation limits outside int8 */
+    run_max_pool_test_act(12, 12, 16, 5, 5, 1, 1, 2, 2, -200, 200, iter++);
 }
