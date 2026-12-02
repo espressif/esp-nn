@@ -42,9 +42,12 @@ enum {
 /* ESP32-P4 floors. A row shorter than 8 or fewer than 4 outputs stay off
  * this path. On one core the 1x1 wins from a batch of 16: that is one
  * 16-pixel batch of the PIE 1x1, and smaller batches lose to the
- * weight-stationary fully connected kernel. The same batch of 16 holds
- * with the worker active. Below it the two-core fully connected split is
- * faster, checked on a rev v3.2 board at 400 MHz.
+ * weight-stationary fully connected kernel. With the worker active the
+ * same batch of 16 holds when the row is at least 16, because below that
+ * batch the two-core fully connected split is faster. A shorter row never
+ * takes that split, so a batch of 4 with at least 32 outputs stays on the
+ * 1x1. Long rows checked on a rev v3.2 board at 400 MHz; the short-row
+ * case on a rev v3.1 board at 400 MHz.
  *
  * ESP32-S31 uses the same PIE kernels and these floors. It was not swept:
  * no S31 board was available. The P4 numbers are the starting point, and a
@@ -53,6 +56,9 @@ enum {
  * be slower than that other kernel. */
 enum {
     ESP_NN_FC_P4_MIN_BATCH = 16,
+    ESP_NN_FC_P4_DUAL_MIN_BATCH = 4,
+    ESP_NN_FC_P4_DUAL_MIN_OUT = 32,
+    ESP_NN_FC_P4_DUAL_MAX_ROW = 16,
     ESP_NN_FC_P4_MIN_ROW = 8,
     ESP_NN_FC_P4_MIN_OUT = 4,
 };
@@ -99,7 +105,10 @@ static int fc_conv_shape_wins(int32_t batches, uint16_t row_len,
     if (batches >= ESP_NN_FC_P4_MIN_BATCH) {
         return 1;
     }
-    return 0;
+    return batches >= ESP_NN_FC_P4_DUAL_MIN_BATCH &&
+            out_channels >= ESP_NN_FC_P4_DUAL_MIN_OUT &&
+            row_len < ESP_NN_FC_P4_DUAL_MAX_ROW &&
+            esp_nn_dual_core_active();
 #else
 #error "esp_nn_fc_batch_conv.c is built only for the optimized S3 and PIE targets"
 #endif
@@ -140,7 +149,8 @@ static int fc_scratch_fits(int bytes, const void *scratch, size_t scratch_size)
  * is also required, and the convolution can still decline the split and
  * finish on one core. On P4 and S31 a row shorter than 8 or fewer than 4
  * outputs stay on fully connected. Otherwise a batch of 16 takes the 1x1.
- * The same batch of 16 holds with the worker active. */
+ * With the worker active, a row of at least 16 uses that same batch of 16.
+ * A shorter row, a batch of 4, and at least 32 outputs take the 1x1 too. */
 int esp_nn_fc_per_ch_s8_batch_via_conv(const int8_t *input_data,
                                     const int32_t input_offset,
                                     const uint16_t row_len,
