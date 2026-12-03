@@ -57,6 +57,10 @@ __NN_FORCE_INLINE__ int32_t esp_nn_softmax_clamp_sum(int64_t sum)
     return sum > INT32_MAX ? INT32_MAX : (int32_t) sum;
 }
 
+/* Each value adds at most 2^19 to the sum of a row, so a row of up to this many values
+ * cannot pass INT32_MAX: 4095 * 2^19 < 2^31. The fast kernels sum such rows in 32 bits. */
+#define SOFTMAX_INT32_SUM_MAX_WIDTH     4095
+
 __NN_FORCE_INLINE__ int32_t mul_power_of_2(int val, int exp)
 {
     const int32_t thresh = ((1 << (31 - exp)) - 1);
