@@ -203,6 +203,8 @@ void esp_nn_softmax_s8_test()
     run_softmax_wide_row_test(1000, 2, -128, -128, iter++);
     run_softmax_wide_row_test(1024, 0, -128, -128, iter++);
     run_softmax_wide_row_test(2048, 3, -128, -128, iter++);
+    /* 4095 values at the maximum: the largest row the fast kernels sum in 32 bits. */
+    run_softmax_wide_row_test(4095, 0, -128, -128, iter++);
     /* 4096 values at the maximum and more: the row sum passes INT32_MAX,
      * and 2^32 from 8192. */
     run_softmax_wide_row_test(4096, 0, -128, -128, iter++);
