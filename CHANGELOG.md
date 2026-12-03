@@ -5,6 +5,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ## [Unreleased]
 
+### Added
+
+- Error messages: the kernels print them through the `ESP_NN_LOG_ERROR` macro, which defaults to `printf`. Define it on the compiler command line to build without `printf` (#77).
+
 ## [1.6.0] - 2026-11-27
 
 Faster kernels on every chip, and fixes for ESP32-P4 before rev v3.
