@@ -13,7 +13,7 @@
 // limitations under the License.
 
 #include "softmax_common.h"
-#include <stdio.h>
+#include <esp_nn_log.h>
 
 static int32_t *scratch_buf = NULL;
 
@@ -52,7 +52,7 @@ void esp_nn_softmax_s8_opt(const int8_t *input_data,
                            int8_t *output_data)
 {
     if (scratch_buf == NULL) {
-        printf("%s error! scratch buffer not set\n", __FUNCTION__);
+        ESP_NN_LOG_ERROR("%s error! scratch buffer not set\n", __FUNCTION__);
         return;
     }
     // The representation chosen for the input to the exp() function is Q5.26.
