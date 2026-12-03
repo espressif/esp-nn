@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <stdio.h>
 #include <esp_nn_defs.h>
+#include <esp_nn_log.h>
 
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
@@ -760,7 +760,7 @@ void esp_nn_depthwise_conv_s8_esp32s3(const data_dims_t *input_dims,
     const bool out_aligned = (((uintptr_t)out_data) & 7) == 0;
 
     if (scratch_buffer == NULL) {
-        printf("esp_nn_depthwise_conv error! scratch_buffer not set!\n");
+        ESP_NN_LOG_ERROR("esp_nn_depthwise_conv error! scratch_buffer not set!\n");
         return;
     }
     int required_scratch = esp_nn_depthwise_conv_scratch_size_esp32s3_impl(
