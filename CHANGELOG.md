@@ -5,6 +5,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ## [Unreleased]
 
+### Performance
+
+- Softmax on chips other than ESP32-S3, ESP32-P4 and ESP32-S31: the sum of a row is in 32 bits again for rows of up to 4095 values, and in 32-bit blocks for wider rows (#79).
+
 ### Fixed
 
 - Softmax: rows with 512 or more values at the row maximum gave 127 for every output. They now give -128, because every probability is below half an output step. This also holds from 4096 such values, where the sum of the row passed `INT32_MAX` (#57, #59).
