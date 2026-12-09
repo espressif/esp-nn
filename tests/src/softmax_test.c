@@ -185,6 +185,11 @@ void esp_nn_softmax_s8_test()
      * find-max, which must not issue unaligned ee.vld.128 loads. */
     run_softmax_test(8, 36, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
     run_softmax_test(4, 1000, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
+    /* Shapes the dual-core gate is expected to see: odd rows, odd widths. */
+    run_softmax_test(2, 64, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
+    run_softmax_test(3, 33, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
+    run_softmax_test(16, 128, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
+    run_softmax_test(15, 65, SM_MULT, SM_SHIFT, SM_DIFF_MIN, iter++);
 #if CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31
     /* 4098 groups of 16 with the row max in the last group: the find-max
      * hardware loop runs past 4095 iterations, the ESP32-P4 rev < v3 limit. */

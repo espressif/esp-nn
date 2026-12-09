@@ -4,10 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "softmax_common.h"
+/*
+ * Softmax for s8 on the PIE targets (ESP32-P4 and ESP32-S31).
+ *
+ * The exponential LUTs are filled once on the calling core. On ESP32-P4,
+ * when the shape clears the dual-core gates, rows [0, split) stay here and
+ * rows [split, height) run on the worker. Both cores read the same LUTs.
+ * ESP32-S31 compiles this file and stays single-core: dual-core support is
+ * not enabled for that target. Scratch size is unchanged.
+ */
+
+#include <stddef.h>
+#include "softmax_dispatch.h"
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
-#include <stdio.h>
 #include <limits.h>
 
 static int32_t *p4_scratch_buf = NULL;
@@ -44,57 +54,19 @@ int32_t softmax_row_max_pie(const int8_t *ptr, int32_t groups)
     return max_scalar;
 }
 
-/**
- * Softmax for s8 optimized for ESP32-P4.
- * Phase 1 (find-max) uses PIE esp.vmax.s8 for 16 elements at a time.
- * Phases 2-3 (exp + normalize) use cached exp values in scratch buffer.
- */
-void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
-                                const int32_t height,
-                                const int32_t width,
-                                const int32_t mult,
-                                const int32_t shift,
-                                const int32_t diff_min,
-                                int8_t *output_data)
+/* Shared by the caller and the worker. noinline so the PIE body,
+ * including its local asm labels, is emitted once. ESP32-S31 has a
+ * single call site, so it keeps the body inline. */
+#if ESP_NN_DUAL_CORE_SUPPORTED
+static __attribute__((noinline))
+#else
+static inline __attribute__((always_inline))
+#endif
+void softmax_pie_rows(const int8_t *in_ptr, int8_t *out_ptr, int32_t rows,
+                      int32_t width, const int32_t *exp_lut, const int32_t *exp_sum_lut,
+                      int32_t diff_min)
 {
-    ESP_NN_PIE_ENABLE();
-
-    if (p4_scratch_buf == NULL) {
-        /* No scratch: compute via the reference path instead of silently
-         * writing nothing. */
-        esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
-                               diff_min, output_data);
-        return;
-    }
-
-#define ACCUM_BITS  12
-#define DIFF_BITS   5
-
-    const int32_t mask = (int32_t) (1u << shift);
-    int32_t col = 0;
-    const int8_t *in_ptr = input_data;
-    int8_t *out_ptr = output_data;
-
-    /* input_diff = in - max is confined to [-255, 0] and the quantization
-     * constants are per-layer, so exp has at most 256 distinct values:
-     * evaluate them once (identical arithmetic to the per-element path,
-     * bit-exact by construction) and index by max - in. exp_sum_lut holds
-     * the accumulation-scaled value used for sum_of_exps. */
-    int32_t *exp_lut = p4_scratch_buf;
-    int32_t *exp_sum_lut = p4_scratch_buf + 256;
-    for (int32_t d = 0; d < 256; d++) {
-        const int32_t diff = -d;
-        if (diff >= diff_min) {
-            const int32_t rescaled = SAT_HIGH_MUL(diff * mask, mult);
-            exp_lut[d] = esp_nn_exp_on_negative_values(rescaled);
-            exp_sum_lut[d] = DIV_POW2(exp_lut[d], ACCUM_BITS);
-        } else {
-            exp_lut[d] = 0;
-            exp_sum_lut[d] = 0;
-        }
-    }
-
-    for (int row_idx = 0; row_idx < height; row_idx++) {
+    for (int32_t row_idx = 0; row_idx < rows; row_idx++) {
         /* Phase 1: Find max in row using PIE vectorization.
          * Use auto-incrementing loads to avoid redundant mv per iteration. */
         int8_t max_in_row;
@@ -123,7 +95,7 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
             }
         } else {
             max_in_row = in_ptr[0];
-            for (col = 1; col < width; col++) {
+            for (int32_t col = 1; col < width; col++) {
                 max_in_row = max(max_in_row, in_ptr[col]);
             }
         }
@@ -132,13 +104,13 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
         int32_t sum_of_exps;
         if (width <= SOFTMAX_INT32_SUM_MAX_WIDTH) {
             int32_t sum = 0;
-            for (col = 0; col < width; col++) {
+            for (int32_t col = 0; col < width; col++) {
                 sum += exp_sum_lut[max_in_row - in_ptr[col]];
             }
             sum_of_exps = sum;
         } else {
             int64_t sum = 0; /* 4096 values at the maximum pass INT32_MAX */
-            for (col = 0; col < width; col++) {
+            for (int32_t col = 0; col < width; col++) {
                 sum += exp_sum_lut[max_in_row - in_ptr[col]];
             }
             sum_of_exps = esp_nn_softmax_clamp_sum(sum);
@@ -147,9 +119,9 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
         /* Phase 3: Normalize */
         const int32_t headroom_plus1 = esp_nn_clz32((uint32_t) sum_of_exps);
         const int32_t shifted_scale = ONE_OVER_ONE_X((int32_t) ((uint32_t) sum_of_exps << headroom_plus1) - INT32_MIN);
-        const int32_t bits_over_unit = ACCUM_BITS - headroom_plus1 + 31 - sizeof(int8_t) * 8;
+        const int32_t bits_over_unit = ESP_NN_SOFTMAX_ACCUM_BITS - headroom_plus1 + 31 - sizeof(int8_t) * 8;
 
-        for (col = 0; col < width; col++) {
+        for (int32_t col = 0; col < width; col++) {
             const int32_t input_diff = in_ptr[col] - max_in_row;
             if (input_diff >= diff_min) {
                 const int32_t exp_raw = exp_lut[-input_diff];
@@ -163,4 +135,79 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
         in_ptr  += width;
         out_ptr += width;
     }
+}
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+static void softmax_pie_worker(void *arg)
+{
+    /* esp_nn_multicore.c sets the PIE CFG before this runs. */
+    esp_nn_softmax_slice_t *j = (esp_nn_softmax_slice_t *) arg;
+    softmax_pie_rows(j->in, j->out, j->rows, j->width, j->exp_lut, j->exp_sum_lut, j->diff_min);
+}
+#endif
+
+/**
+ * Softmax for s8 optimized for ESP32-P4.
+ * Phase 1 (find-max) uses PIE esp.vmax.s8 for 16 elements at a time.
+ * Phases 2-3 (exp + normalize) use cached exp values in scratch buffer.
+ */
+void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
+                                const int32_t height,
+                                const int32_t width,
+                                const int32_t mult,
+                                const int32_t shift,
+                                const int32_t diff_min,
+                                int8_t *output_data)
+{
+    ESP_NN_PIE_ENABLE();
+
+    if (p4_scratch_buf == NULL) {
+        /* No scratch: compute via the reference path instead of silently
+         * writing nothing. */
+        esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
+                               diff_min, output_data);
+        return;
+    }
+
+    /* input_diff = in - max is confined to [-255, 0] and the quantization
+     * constants are per-layer, so exp has at most 256 distinct values:
+     * evaluate them once (identical arithmetic to the per-element path,
+     * bit-exact by construction) and index by max - in. exp_sum_lut holds
+     * the accumulation-scaled value used for sum_of_exps. */
+    int32_t *exp_lut = p4_scratch_buf;
+    int32_t *exp_sum_lut = p4_scratch_buf + ESP_NN_SOFTMAX_LUT_ENTRIES;
+    esp_nn_softmax_fill_luts(exp_lut, exp_sum_lut, mult, shift, diff_min);
+
+    int dual = 0;
+    int32_t split = height;
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+    esp_nn_softmax_slice_t job = { 0 };
+    if (esp_nn_softmax_want_dual(height, width) && esp_nn_dual_core_begin()) {
+        split = height / 2;
+        job.in = input_data + (size_t) split * (size_t) width;
+        job.out = output_data + (size_t) split * (size_t) width;
+        job.exp_lut = exp_lut;
+        job.exp_sum_lut = exp_sum_lut;
+        job.width = width;
+        job.rows = height - split;
+        job.diff_min = diff_min;
+        esp_nn_softmax_publish();
+        if (esp_nn_dual_core_run(softmax_pie_worker, &job)) {
+            dual = 1;
+        } else {
+            esp_nn_dual_core_end();
+        }
+    }
+    softmax_pie_rows(input_data, output_data, dual ? split : height, width,
+                     exp_lut, exp_sum_lut, diff_min);
+    if (dual) {
+        esp_nn_dual_core_wait();
+        esp_nn_dual_core_end();
+    }
+#else
+    softmax_pie_rows(input_data, output_data, height, width, exp_lut, exp_sum_lut, diff_min);
+#endif
+    (void) dual;
+    (void) split;
 }

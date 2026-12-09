@@ -68,7 +68,7 @@ EXPECTED_SUITES = (
     'depthwise_conv_s8', 'conv_s8', 'relu6_s8', 'avg_pool_s8', 'max_pool_s8',
     'fc_s8', 'fc_per_ch_s8', 'fc_per_ch_s8_batch', 'fc_per_ch_s8_batch_1x1',
     'fc_align_s8', 'alignment_s8', 'fc_large_s8', 'fc_dual_core_s8',
-    'softmax_s8', 'hard_swish_s8', 'mean_nhwc_s8', 'dual_core',
+    'softmax_s8', 'softmax_dual_core_s8', 'hard_swish_s8', 'mean_nhwc_s8', 'dual_core',
 )
 
 # Each of these is printed once per boot (the ROM banner and the reset-reason
@@ -95,9 +95,10 @@ SUMMARY_RE = re.compile(r'^TEST_SUMMARY: passed=(?P<passed>\d+), '
                         r'failed=(?P<failed>\d+)(?:, skipped=(?P<skipped>\d+))?')
 RESULT_RE = re.compile(r'^TEST_RESULT: (?P<result>\w+)')
 
-# The dual_core suite has nothing to check without the worker: single-core
-# chips, the ANSI C build, and targets without dual-core support. It must
-# verify cases only when the app reports the worker as active.
+# The dual_core and softmax_dual_core_s8 suites have nothing to check without
+# the worker: single-core chips, the ANSI C build, and targets without
+# dual-core support. They must verify cases only when the app reports the
+# worker as active.
 DUAL_CORE_RE = re.compile(r'^DUAL_CORE: active')
 
 # An image staged under a name with this tag runs the ESP32-P4 rev < v3 code
@@ -222,7 +223,8 @@ def parse_line(run, line):
         row['failed'] = match.group('failed')
         row['skipped'] = match.group('skipped') or ''
         if (not int(match.group('passed')) and not int(match.group('failed'))
-                and (kernel != 'dual_core' or run.dual_core_active)):
+                and (kernel not in ('dual_core', 'softmax_dual_core_s8')
+                     or run.dual_core_active)):
             # A suite that verified nothing lowers coverage without failing
             # anything, whether its cases bailed before a verdict or were all
             # skipped (out of memory). Make that visible and fatal.
