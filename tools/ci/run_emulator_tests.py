@@ -83,9 +83,10 @@ BOOT_RES = (re.compile(r'^ESP-ROM:'), re.compile(r'^rst:0x[0-9a-fA-F]+[ ,(]'))
 EMU_SOURCE = 'esp-emu unknown'
 
 # The oldest esp-emu that runs every test image: 0.51.0 runs the S3 ee.*
-# kernels, and 1.0.0 the S31 images built with IDF master. An older emulator
+# kernels, 1.0.0 the S31 images built with IDF master, and 1.3.0 the Zcb
+# instructions of the C5 images built with IDF master. An older emulator
 # fails as REBOOT, PANIC or an illegal instruction, so main() stops early.
-MIN_EMU_VERSION = (1, 0, 0)
+MIN_EMU_VERSION = (1, 3, 0)
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 TEST_RE = re.compile(r'^TEST: (?P<kernel>[^,]+), passed=(?P<passed>\d+), '
