@@ -114,9 +114,19 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
         int8_t max_in_row = find_max_s8(in_ptr, width);
 
         /* Phase 2: Sum the (precomputed) exp values */
-        int32_t sum_of_exps = 0;
-        for (int col = 0; col < width; col++) {
-            sum_of_exps += exp_sum_lut[max_in_row - in_ptr[col]];
+        int32_t sum_of_exps;
+        if (width <= SOFTMAX_INT32_SUM_MAX_WIDTH) {
+            int32_t sum = 0;
+            for (int col = 0; col < width; col++) {
+                sum += exp_sum_lut[max_in_row - in_ptr[col]];
+            }
+            sum_of_exps = sum;
+        } else {
+            int64_t sum = 0; /* 4096 values at the maximum pass INT32_MAX */
+            for (int col = 0; col < width; col++) {
+                sum += exp_sum_lut[max_in_row - in_ptr[col]];
+            }
+            sum_of_exps = esp_nn_softmax_clamp_sum(sum);
         }
 
         /* Phase 3: Compute normalization scale */
@@ -132,7 +142,7 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
                 if (input_diff >= diff_min) {
                     int32_t exp_raw = exp_lut[-input_diff];
                     const int32_t shifted_output = SAT_HIGH_MUL(shifted_scale, exp_raw);
-                    const int32_t result = DIV_POW2(shifted_output, bits_over_unit) - 128;
+                    const int32_t result = SOFTMAX_DIV_POW2(shifted_output, bits_over_unit) - 128;
                     out_ptr[col + k] = (int8_t) esp_nn_saturate8(result);
                 } else {
                     out_ptr[col + k] = -128;
@@ -145,7 +155,7 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
             if (input_diff >= diff_min) {
                 int32_t exp_raw = exp_lut[-input_diff];
                 const int32_t shifted_output = SAT_HIGH_MUL(shifted_scale, exp_raw);
-                const int32_t result = DIV_POW2(shifted_output, bits_over_unit) - 128;
+                const int32_t result = SOFTMAX_DIV_POW2(shifted_output, bits_over_unit) - 128;
                 out_ptr[col] = (int8_t) esp_nn_saturate8(result);
             } else {
                 out_ptr[col] = -128;
