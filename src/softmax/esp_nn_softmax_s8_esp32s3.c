@@ -6,10 +6,15 @@
 
 /*
  * ESP32-S3 optimized softmax with SIMD find-max for width >= 16.
+ *
+ * The exponential LUTs are filled once on the calling core. When the shape
+ * clears the dual-core gates, rows [0, split) stay here and rows
+ * [split, height) run on the worker. Both cores read the same LUTs. The
+ * scratch size is unchanged: no second table and no per-core buffer.
  */
 
-#include <stdint.h>
-#include "softmax_common.h"
+#include <stddef.h>
+#include "softmax_dispatch.h"
 #include <esp_nn_ansi_headers.h>
 
 static int32_t *scratch_buf_s3 = NULL;
@@ -68,48 +73,14 @@ static inline int8_t find_max_s8(const int8_t *data, int32_t len)
     return m;
 }
 
-void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
-                                const int32_t height,
-                                const int32_t width,
-                                const int32_t mult,
-                                const int32_t shift,
-                                const int32_t diff_min,
-                                int8_t *output_data)
+/* Shared by the caller and the worker. noinline so the SIMD body,
+ * including its local asm labels, is emitted once. */
+static __attribute__((noinline))
+void softmax_s3_rows(const int8_t *in_ptr, int8_t *out_ptr, int32_t rows,
+                     int32_t width, const int32_t *exp_lut, const int32_t *exp_sum_lut,
+                     int32_t diff_min)
 {
-    if (scratch_buf_s3 == NULL) {
-        /* No scratch: compute via the reference path instead of silently
-         * writing nothing. */
-        esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
-                               diff_min, output_data);
-        return;
-    }
-
-#define ACCUM_BITS  12
-
-    const int32_t mask = (int32_t) (1u << shift);
-    const int8_t *in_ptr = input_data;
-    int8_t *out_ptr = output_data;
-
-    /* input_diff = in - max is confined to [-255, 0] and the quantization
-     * constants are per-layer, so exp has at most 256 distinct values:
-     * evaluate them once (identical arithmetic to the per-element path, so
-     * bit-exact by construction) and index by max - in. exp_sum_lut holds
-     * the accumulation-scaled value used for sum_of_exps. */
-    int32_t *exp_lut = scratch_buf_s3;
-    int32_t *exp_sum_lut = scratch_buf_s3 + 256;
-    for (int32_t d = 0; d < 256; d++) {
-        const int32_t diff = -d;
-        if (diff >= diff_min) {
-            const int32_t rescaled = SAT_HIGH_MUL(diff * mask, mult);
-            exp_lut[d] = esp_nn_exp_on_negative_values(rescaled);
-            exp_sum_lut[d] = DIV_POW2(exp_lut[d], ACCUM_BITS);
-        } else {
-            exp_lut[d] = 0;
-            exp_sum_lut[d] = 0;
-        }
-    }
-
-    for (int row_idx = 0; row_idx < height; row_idx++) {
+    for (int32_t row_idx = 0; row_idx < rows; row_idx++) {
         /* Phase 1: Find max */
         int8_t max_in_row = find_max_s8(in_ptr, width);
 
@@ -132,7 +103,7 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
         /* Phase 3: Compute normalization scale */
         const int32_t headroom_plus1 = esp_nn_clz32((uint32_t) sum_of_exps);
         const int32_t shifted_scale = ONE_OVER_ONE_X((int32_t) ((uint32_t) sum_of_exps << headroom_plus1) - INT32_MIN);
-        const int32_t bits_over_unit = ACCUM_BITS - headroom_plus1 + 31 - 8;
+        const int32_t bits_over_unit = ESP_NN_SOFTMAX_ACCUM_BITS - headroom_plus1 + 31 - 8;
 
         /* Phase 4: Normalize and output, unrolled 4x for reduced loop overhead */
         int col = 0;
@@ -165,5 +136,72 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
         in_ptr  += width;
         out_ptr += width;
     }
-#undef ACCUM_BITS
+}
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+static void softmax_s3_worker(void *arg)
+{
+    esp_nn_softmax_slice_t *j = (esp_nn_softmax_slice_t *) arg;
+    softmax_s3_rows(j->in, j->out, j->rows, j->width, j->exp_lut, j->exp_sum_lut, j->diff_min);
+}
+#endif
+
+void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
+                                const int32_t height,
+                                const int32_t width,
+                                const int32_t mult,
+                                const int32_t shift,
+                                const int32_t diff_min,
+                                int8_t *output_data)
+{
+    if (scratch_buf_s3 == NULL) {
+        /* No scratch: compute via the reference path instead of silently
+         * writing nothing. */
+        esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
+                               diff_min, output_data);
+        return;
+    }
+
+    /* input_diff = in - max is confined to [-255, 0] and the quantization
+     * constants are per-layer, so exp has at most 256 distinct values:
+     * evaluate them once (identical arithmetic to the per-element path, so
+     * bit-exact by construction) and index by max - in. exp_sum_lut holds
+     * the accumulation-scaled value used for sum_of_exps. */
+    int32_t *exp_lut = scratch_buf_s3;
+    int32_t *exp_sum_lut = scratch_buf_s3 + ESP_NN_SOFTMAX_LUT_ENTRIES;
+    esp_nn_softmax_fill_luts(exp_lut, exp_sum_lut, mult, shift, diff_min);
+
+    int dual = 0;
+    int32_t split = height;
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+    esp_nn_softmax_slice_t job = { 0 };
+    if (esp_nn_softmax_want_dual(height, width) && esp_nn_dual_core_begin()) {
+        split = height / 2;
+        job.in = input_data + (size_t) split * (size_t) width;
+        job.out = output_data + (size_t) split * (size_t) width;
+        job.exp_lut = exp_lut;
+        job.exp_sum_lut = exp_sum_lut;
+        job.width = width;
+        job.rows = height - split;
+        job.diff_min = diff_min;
+        /* LUT and job stores are visible to the worker before it starts. */
+        esp_nn_softmax_publish();
+        if (esp_nn_dual_core_run(softmax_s3_worker, &job)) {
+            dual = 1;
+        } else {
+            esp_nn_dual_core_end();
+        }
+    }
+    softmax_s3_rows(input_data, output_data, dual ? split : height, width,
+                    exp_lut, exp_sum_lut, diff_min);
+    if (dual) {
+        esp_nn_dual_core_wait();
+        esp_nn_dual_core_end();
+    }
+#else
+    softmax_s3_rows(input_data, output_data, height, width, exp_lut, exp_sum_lut, diff_min);
+#endif
+    (void) dual;
+    (void) split;
 }

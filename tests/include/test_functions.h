@@ -41,6 +41,7 @@ void esp_nn_fully_connected_dual_core_s8_test();
 void esp_nn_relu6_s8_test();
 
 void esp_nn_softmax_s8_test();
+void esp_nn_softmax_dual_core_s8_test(void);
 
 void esp_nn_hard_swish_s8_test();
 void esp_nn_mean_nhwc_s8_test();
