@@ -54,7 +54,7 @@
  *        then use ACCX dot product on the full window. No wasted MACs.
  */
 
-#include <stdio.h>
+#include <esp_nn_log.h>
 #include "../common/esp_nn_filter_sum_esp32s3.h"
 #include "esp_nn_conv_1x1_panel_esp32s3.h"
 #include "esp_memory_utils.h"
@@ -118,7 +118,7 @@ extern void esp_nn_conv_s8_1x1(const int8_t *input,
 #include "esp_heap_caps.h"
 #define CONV_HEAP_CHECK(tag) do { \
     if (!heap_caps_check_integrity_all(false)) { \
-        printf("CONV HEAP CORRUPT: %s\n", tag); \
+        ESP_NN_LOG_ERROR("CONV HEAP CORRUPT: %s\n", tag); \
     } \
 } while(0)
 #else
@@ -1045,7 +1045,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
     }
 
     if (scratch_buffer == NULL) {
-        printf("esp_nn_conv error! scratch_buffer not set!\n");
+        ESP_NN_LOG_ERROR("esp_nn_conv error! scratch_buffer not set!\n");
         return;
     }
 

@@ -7,7 +7,6 @@
 #include "softmax_common.h"
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
-#include <stdio.h>
 #include <limits.h>
 
 static int32_t *p4_scratch_buf = NULL;

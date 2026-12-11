@@ -91,6 +91,15 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
   * Default selection is for `Optimized versions`. For ESP32-S3, ESP32-P4 and ESP32-S31, assembly versions are automatically selected, whereas for other chips (viz., ESP32, ESP32-C3), generic optimisations are selected.
   * For debugging purposes, you may want to select `ANSI C` reference versions.
 
+### Error Messages
+
+* A few optimized kernels print an error message with `printf`, for example when a scratch buffer was not set.
+* To build without `printf`, define `ESP_NN_LOG_ERROR` on the compiler command line, for example as an empty macro: `-D'ESP_NN_LOG_ERROR(...)='`. It can also call a logging function of your own.
+* In an ESP-IDF project, add it to the project `CMakeLists.txt`, after `include($ENV{IDF_PATH}/tools/cmake/project.cmake)` and before `project()`:
+  ```cmake
+  idf_build_set_property(COMPILE_OPTIONS "-DESP_NN_LOG_ERROR(...)=" APPEND)
+  ```
+
 ### ESP32-P4: PIE Kernels in Several Tasks
 
 * ESP-IDF v5.x release tags (up to v5.4.4 and v5.5.5) do not save the PIE register q3 when they switch tasks.
