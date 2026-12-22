@@ -16,6 +16,10 @@
 #include <stdint.h>
 #include <esp_nn_defs.h>
 
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+
 #include "esp_nn_conv_oc16_riscv_pie.h"
 
 /*
@@ -95,6 +99,110 @@ static inline void conv_plan_tiles(int input_wd, int in_ch,
 }
 
 
+/* Output channels per panel of the 1x1: as many whole 8-channel tiles as
+ * fit 24 KB of filter (a panel edge inside a tile would send its channels
+ * to the one-channel requant). */
+static inline int32_t conv_1x1_oc_tile(int32_t in_ch, int32_t out_ch)
+{
+    if (out_ch * in_ch <= 24 * 1024) {
+        return out_ch;
+    }
+    const int32_t oc_tile = ((24 * 1024) / in_ch) & ~7;
+    return oc_tile < 8 ? 8 : oc_tile;
+}
+
+/* Scratch of the batched 1x1 (in_ch >= 16): filter_sum (4 bytes per
+ * channel), the requant table (12 bytes per channel), then the 16-byte
+ * aligned staging. This is the staging offset with the worst alignment. */
+static inline int32_t conv_1x1_staging_offset(int32_t out_ch)
+{
+    return out_ch * 16 + 15;
+}
+
+/* Largest scratch, up to the end of the staging, that panel-major may use:
+ * the filter size, in_ch rounded to 8 times out_ch, plus 32 bytes. */
+static inline int32_t conv_1x1_panel_major_limit(int32_t in_ch, int32_t out_ch)
+{
+    return ((in_ch + 7) & ~7) * out_ch + 32;
+}
+
+/* Whether the batched 1x1 stages the whole map once and sweeps each panel
+ * over all batches. It does when the filter spans more than one panel, it
+ * is read at least twice, and the scratch up to the end of the staging is
+ * no larger than the panel-major limit above. */
+static inline bool conv_1x1_use_panel_major(int32_t in_ch, int32_t out_ch,
+                                            int32_t total_pixels)
+{
+    const int32_t batched = total_pixels & ~15;
+    const int32_t filter_passes = batched / 16 + (batched < total_pixels);
+    const int32_t staging_end = conv_1x1_staging_offset(out_ch) +
+                                batched * in_ch;
+    return conv_1x1_oc_tile(in_ch, out_ch) < out_ch && filter_passes >= 2 &&
+           staging_end <= conv_1x1_panel_major_limit(in_ch, out_ch);
+}
+
+/* Bytes of scratch esp_nn_conv_s8_1x1 uses for one call with these dims.
+ * The dual-core splits size the worker's buffer with this. */
+static inline int32_t conv_1x1_scratch_used(int32_t in_ch, int32_t out_ch,
+                                            int32_t out_stride,
+                                            int32_t total_pixels)
+{
+    if (in_ch * out_ch >= 64 * 1024 && total_pixels <= 16 &&
+            out_stride == out_ch) {
+        return 0; /* filter-major: no scratch */
+    }
+    if (in_ch < 16) {
+        return out_ch * 16; /* staging is on the stack */
+    }
+    const int32_t batched = total_pixels & ~15;
+    if (batched == 0) {
+        return out_ch * 4; /* filter_sum only */
+    }
+    const int32_t staging = conv_1x1_use_panel_major(in_ch, out_ch, total_pixels) ?
+                            batched * in_ch : 16 * in_ch;
+    return conv_1x1_staging_offset(out_ch) + staging;
+}
+
+/* Whether a dual-core worker can run part of a layer. The Linux getter
+ * build has no CONFIG_FREERTOS_UNICORE, so it counts the worker on P4. */
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_FREERTOS_UNICORE)
+#define ESP_NN_PIE_WORKER_POSSIBLE 1
+#else
+#define ESP_NN_PIE_WORKER_POSSIBLE 0
+#endif
+
+/* The worker's channels in the 1x1 output-channel split: half of them,
+ * rounded to the nearest multiple of 8 (the requant tile width). */
+static inline int32_t conv_1x1_oc_split_at(int32_t out_ch)
+{
+    return (out_ch / 2 + 4) & ~7;
+}
+
+/* Scratch for every 1x1 call the dispatcher makes on the layer's buffer:
+ * the whole map and, when a worker can run, the calling core's part of a
+ * split. That part is the taller row half, or the channels from
+ * conv_1x1_oc_split_at() on. A part can use more than the whole map. */
+static inline int32_t conv_1x1_scratch_bound(int32_t in_ch, int32_t out_ch,
+                                             int32_t width, int32_t height)
+{
+    int32_t need = conv_1x1_scratch_used(in_ch, out_ch, out_ch,
+                                         width * height);
+#if ESP_NN_PIE_WORKER_POSSIBLE
+    if (height >= 4) {
+        const int32_t rows = conv_1x1_scratch_used(
+                in_ch, out_ch, out_ch, (height - height / 2) * width);
+        need = rows > need ? rows : need;
+    }
+    const int32_t oc0 = conv_1x1_oc_split_at(out_ch);
+    if (out_ch >= 32 && oc0 > 0 && oc0 < out_ch) {
+        const int32_t part = conv_1x1_scratch_used(in_ch, out_ch - oc0, out_ch,
+                                                   width * height);
+        need = part > need ? part : need;
+    }
+#endif
+    return need;
+}
+
 static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *input_dims,
                                                          const data_dims_t *filter_dims,
                                                          const data_dims_t *output_dims,
@@ -137,24 +245,13 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
     int align_buf_size = 32; /* extra buffer for alignment */
     if ((filter_wd == 1 && filter_ht == 1 && pad_wd == 0 && pad_ht == 0) &&
             (stride_wd == 1 && stride_ht == 1)) {
-        if (in_ch < 16) {
-            /* Channel-padding path: filter_sum + padded_filter + padded_input */
-            int filter_sum_sz = out_ch * 4;
-            int padded_filter_sz = 16 * out_ch;
-            int padded_input_sz = 32; /* 16 bytes + alignment */
-            return filter_sum_sz + padded_filter_sz + padded_input_sz + align_buf_size;
-        }
-        int transpose_buf_size = 2 * (8 * new_channels);
-        if (input_wd * input_ht < 8) {
-            transpose_buf_size = 0;
-        }
-        if (in_ch % 8) {
-            input_scratch = input_wd * input_ht * new_channels;
-        } else {
-            input_scratch = 0;
-        }
-        filter_scratch = new_channels * out_ch;
-        return input_scratch + filter_scratch + transpose_buf_size + align_buf_size;
+        /* The 1x1 reads the filter and the input in place. Stride 1 and
+         * no padding: the output map is the input map. */
+        /* The bound already holds the staging's alignment. The minimum
+         * keeps the buffer non-NULL for the filter-major path. */
+        const int32_t bound = conv_1x1_scratch_bound(in_ch, out_ch, input_wd,
+                                                     input_dims->height);
+        return bound > align_buf_size ? bound : align_buf_size;
     } else {
         new_channels = (in_ch + 15) & ~15;
         int offset_acc_scratch = out_ch * 4;
