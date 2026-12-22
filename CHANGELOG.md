@@ -22,6 +22,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ### Changed
 
+- Scratch getters return what the kernels use, so TensorFlow Lite Micro arenas get smaller:
+  - ESP32-P4 and ESP32-S31: 1x1 convolution, convolution without padding on the direct path, convolution without padding whose window is under 16 values, and grouped convolution that runs the reference loop. For example, MobileNetV3-small int8 under TensorFlow Lite Micro on ESP32-P4 uses 507,452 bytes of arena instead of 1,132,108.
+  - ESP32-S3: 1x1 convolution whose input channels are not a multiple of 8, and grouped convolution that runs the reference loop.
+  - `esp_nn_get_fc_batch_scratch_size` returns 0 for shapes below the chip's 1x1 floor. Those batches run the batched fully connected kernel, which uses no scratch.
 - ESP32-P4: `CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE` is at least 3072, as the worker peaks at about 2.3 KB. Values of 2048 to 3071 in an `sdkconfig` no longer apply.
 - ESP32-P4 and ESP32-S31: the task that calls `esp_nn_conv_s8` needs about 700 more bytes of stack for 1x1 and 3x3 im2col layers, for the requantization's accumulators.
 
