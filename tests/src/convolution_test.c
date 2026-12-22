@@ -1558,7 +1558,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 141; itr++) {
+    for (int itr = 0; itr < 143; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         int8_t *scratch_guard = NULL; /* guard band after the reported size */
         /* Reset quant params to defaults each iteration */
@@ -2717,6 +2717,20 @@ void esp_nn_conv_s8_test()
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 141-142: the largest shapes that the scratch getters size as
+         * using no scratch (the guard checks them). */
+        case 141: // no pad, 5x1 filter over 3 channels: a 15-value window
+            in_wd = 9; in_ht = 6; in_channels = 3; out_channels = 12;
+            filter_ht = 1; filter_wd = 5; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 142: // grouped, 5x3 filter over 3 channels per group: filter
+                  // rows of 15 values, so the reference grouped loop runs
+            in_wd = 8; in_ht = 7; in_channels = 6; out_channels = 8;
+            groups = 2;
+            filter_ht = 3; filter_wd = 5; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -3060,7 +3074,7 @@ void esp_nn_conv_s8_test()
          * overruns its buffer, instead of reusing a larger one. */
         bool split_expected = false;
         uint32_t worker_jobs = 0;
-        if (itr >= 131 && esp_nn_dual_core_active() &&
+        if (itr >= 131 && itr <= 140 && esp_nn_dual_core_active() &&
                 !esp_nn_test_worker_shared) {
             esp_nn_test_note_worker_stack();
             esp_nn_dual_core_disable();
