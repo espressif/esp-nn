@@ -1063,7 +1063,7 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
  * the 24 KB L1 budget). The batched path below reads every panel once per
  * 16-pixel batch, and once more for the pixel tail. The caller takes this
  * path when that makes two or more passes over the filter and the staging
- * of all full batches fits the getter's filter_scratch. Every full batch
+ * of all full batches fits conv_1x1_panel_major_limit(). Every full batch
  * is staged once, then each panel runs over all batches and the tail while
  * it stays in L1: the filter is read once per layer. The arithmetic per
  * output is unchanged, so the result is bit-identical.
@@ -1172,8 +1172,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         int32_t pix = 0;
 
         /* Process batches of 16 pixels using QACC per-lane */
-        /* filter_sum, then the requant table: 16 of the 20 bytes per
-         * channel the getter gives this path. */
+        /* filter_sum, then the requant table: 16 bytes per channel, as
+         * conv_1x1_scratch_used counts them. */
         bool mixed;
         const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                 quant_data->mult, quant_data->shift, out_channels,
@@ -1231,8 +1231,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         const int32_t batched = total_pixels & ~15;
         if (batched > 0) {
             /* Scratch: filter_sum, the requant table (12 bytes per
-             * channel), then the staging. The getter's filter_scratch is
-             * at least 16 bytes per channel here (in_ch >= 16). */
+             * channel), then the staging. conv_1x1_scratch_used counts
+             * all three. */
             bool mixed;
             const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                     quant_data->mult, quant_data->shift, out_channels,
@@ -2406,7 +2406,7 @@ static bool conv_pie_rows_split(conv_s8_pie_fn_t fn,
         return false;
     }
     /* The worker's scratch, for its h0 rows. The padded kernel uses only
-     * filter_sum: the getter's filter copy would put the buffer in PSRAM. */
+     * filter_sum, so its size is conv_padded_scratch_used. */
     data_dims_t wout = *output_dims;
     wout.height = h0;
     const int32_t scratch_size = fn == esp_nn_conv_s8_padded ?

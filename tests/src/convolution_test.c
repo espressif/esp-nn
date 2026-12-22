@@ -2718,7 +2718,7 @@ void esp_nn_conv_s8_test()
             stride_wd = 1; stride_ht = 1;
             break;
         /* 141-142: the largest shapes that the scratch getters size as
-         * using no scratch (the guard checks them). */
+         * using no scratch (the guard checks them on P4 and S31). */
         case 141: // no pad, 5x1 filter over 3 channels: a 15-value window
             in_wd = 9; in_ht = 6; in_channels = 3; out_channels = 12;
             filter_ht = 1; filter_wd = 5; pad_wd = 0; pad_ht = 0;
