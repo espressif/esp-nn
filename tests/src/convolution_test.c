@@ -1558,7 +1558,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 139; itr++) {
+    for (int itr = 0; itr < 141; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2701,6 +2701,21 @@ void esp_nn_conv_s8_test()
             filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 139-140: P4/S31 1x1 parts that the calling core runs on the
+         * layer's scratch. They use more than the whole map would on one
+         * core, and the getter must cover them. */
+        case 139: // 8x8x528 to 48: the whole map stages per batch, the
+                  // caller's 4-row half takes panel-major
+            in_wd = 8; in_ht = 8; in_channels = 528; out_channels = 48;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 140: // 4x4x128 to 512: filter-major on one core, the channel
+                  // split's caller half batches 16 pixels
+            in_wd = 4; in_ht = 4; in_channels = 128; out_channels = 512;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -3032,7 +3047,7 @@ void esp_nn_conv_s8_test()
         memset(out_data_opt, 0x5a, out_size);
 
 #if ESP_NN_DUAL_CORE_SUPPORTED
-        /* Cases 131-138 split across both cores. Restart the worker so it
+        /* Cases 131-140 split across both cores. Restart the worker so it
          * has no scratch yet: a request smaller than the worker's use then
          * overruns its buffer, instead of reusing a larger one. */
         bool split_expected = false;
