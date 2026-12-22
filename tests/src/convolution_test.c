@@ -1560,6 +1560,7 @@ void esp_nn_conv_s8_test()
     printf("\n######## Running %s ##########\n", __FUNCTION__);
     for (int itr = 0; itr < 141; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
+        int8_t *scratch_guard = NULL; /* guard band after the reported size */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
         out_offset = 3;
@@ -3011,21 +3012,28 @@ void esp_nn_conv_s8_test()
         if (scratch_buf_size > 0) {
             /* Case 60: the scratch pointer is not 16-byte aligned. */
             const int scratch_misalign = itr == 60 ? 4 : 0;
-            scratch_buf = ESP_NN_TEST_ALLOC(scratch_buf_size + 48 + scratch_misalign);
+            scratch_buf = ESP_NN_TEST_ALLOC(scratch_buf_size + 48 + scratch_misalign +
+                                            SCRATCH_GUARD_SZ);
             if (scratch_buf == NULL) {
                 TEST_SKIP("[%3d] scratch_buf alloc failed size %d\n",
                           itr, scratch_buf_size);
                 goto conv_s8_cleanup;
             }
             int align_sz = 16 - (((int32_t) scratch_buf) & 0xf);
+            int8_t *scratch_start;
             if (itr == 59) {
                 /* Scratch 2 bytes past a 16-byte boundary, guarded in front. */
                 scratch_front = (int8_t *) scratch_buf + align_sz;
                 memset(scratch_front, 0xA5, 18);
-                esp_nn_set_conv_scratch_buf(scratch_front + 18);
+                scratch_start = scratch_front + 18;
             } else {
-                esp_nn_set_conv_scratch_buf(scratch_buf + align_sz + scratch_misalign);
+                scratch_start = (int8_t *) scratch_buf + align_sz + scratch_misalign;
             }
+            esp_nn_set_conv_scratch_buf(scratch_start);
+            /* Guard right at the reported size: a kernel that writes past
+             * it fails here, not only when it reaches the heap. */
+            scratch_guard = scratch_start + scratch_buf_size;
+            memset(scratch_guard, SCRATCH_GUARD_BYTE, SCRATCH_GUARD_SZ);
         }
 #if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
         /* 27/28: batched tail; 31: OC-panel driver, both with a preferred buffer. */
@@ -3108,6 +3116,21 @@ void esp_nn_conv_s8_test()
                           " scratch pointer\n", itr, 18 - i);
                 goto conv_s8_cleanup;
             }
+        }
+
+        /* Scan the whole guard: the extent, not just the first hit. */
+        int scratch_overflow = 0;
+        for (int i = 0; scratch_guard && i < SCRATCH_GUARD_SZ; i++) {
+            if (scratch_guard[i] != (int8_t) SCRATCH_GUARD_BYTE) {
+                scratch_overflow = i + 1;
+            }
+        }
+        if (scratch_overflow) {
+            TEST_FAIL("[%3d] scratch overflow: wrote at least %d bytes past"
+                      " reported size %d [out: (%3d,%3d,%3d), filter: (%d, %d,%3d)]\n",
+                      itr, scratch_overflow, scratch_buf_size, out_wd, out_ht,
+                      out_channels, filter_wd, filter_ht, in_channels);
+            goto conv_s8_cleanup;
         }
 
         bool ret = CHECK_EQUAL(out_data_c, out_data_opt, out_size);
