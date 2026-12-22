@@ -215,6 +215,12 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
             input_dims->channels % filter_dims->channels == 0) {
         const int32_t groups_ = input_dims->channels / filter_dims->channels;
         if (groups_ > 1 && output_dims->channels % groups_ == 0) {
+            if ((int32_t)filter_dims->width * filter_dims->channels < 16) {
+                /* The repack declines these rows and the reference
+                 * grouped loop runs without scratch. 32 bytes keep the
+                 * buffer non-NULL for the dispatcher's check. */
+                return 32;
+            }
             data_dims_t in_g_ = *input_dims;
             data_dims_t out_g_ = *output_dims;
             in_g_.channels = filter_dims->channels;
@@ -227,7 +233,6 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
     }
 
     const uint16_t input_wd = input_dims->width;
-    const uint16_t input_ht = input_dims->height;
     const uint16_t in_ch = input_dims->channels;
     const uint16_t filter_wd = filter_dims->width;
     const uint16_t filter_ht = filter_dims->height;
@@ -236,11 +241,6 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
     const uint16_t pad_ht = conv_params->padding.height;
     const uint16_t stride_wd = conv_params->stride.width;
     const uint16_t stride_ht = conv_params->stride.height;
-
-    int new_channels = (in_ch + 7) & ~7;
-
-    int input_scratch = input_wd * input_ht * in_ch;
-    int filter_scratch = filter_wd * filter_ht * in_ch * out_ch;
 
     int align_buf_size = 32; /* extra buffer for alignment */
     if ((filter_wd == 1 && filter_ht == 1 && pad_wd == 0 && pad_ht == 0) &&
@@ -253,19 +253,17 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
                                                      input_dims->height);
         return bound > align_buf_size ? bound : align_buf_size;
     } else {
-        new_channels = (in_ch + 15) & ~15;
         int offset_acc_scratch = out_ch * 4;
 
         if (pad_wd == 0 && pad_ht == 0 && filter_wd * in_ch >= 16 &&
                 !(filter_wd * filter_ht * in_ch >= 128 &&
                   filter_wd * filter_ht * in_ch <= ESP_NN_IM2COL_BATCH_MAX_WINDOW &&
                   out_ch >= 16)) {
-            /* Direct no-pad path: no input scratch needed. Shapes whose
-             * window fits the im2col QACC batch are routed there instead
-             * (see the dispatcher) and sized by the im2col branch below. */
-            input_scratch = 0;
-            filter_scratch = filter_wd * filter_ht * new_channels * out_ch;
-            return input_scratch + filter_scratch + align_buf_size + offset_acc_scratch;
+            /* Direct no-pad path: it reads the input and the filter in
+             * place and uses filter_sum only. Shapes whose window fits the
+             * im2col QACC batch are routed there instead (see the
+             * dispatcher) and sized by the im2col branch below. */
+            return offset_acc_scratch + align_buf_size;
         }
 
         /* Im2col path: scratch = filter_sum + im2col_buf, plus the
@@ -292,11 +290,9 @@ static inline int esp_nn_conv_scratch_size_riscv_pie_impl(const data_dims_t *inp
         }
 
         if (pad_wd == 0 && pad_ht == 0) {
-            /* Very small window (< 16 elements total): tiled path */
-            int eff_ch = ((16 + filter_wd - 1) / filter_wd + 15) & ~15;
-            int filt_aligned = filter_wd * filter_ht * eff_ch * out_ch;
-            int tile_input = input_wd * input_ht * eff_ch;
-            return offset_acc_scratch + filt_aligned + tile_input + align_buf_size;
+            /* Very small window (< 16 elements total) without padding: the
+             * generic kernel runs and uses no scratch. */
+            return align_buf_size;
         }
 
         /* Padded tiny-window case: the tiled kernel and this getter share
