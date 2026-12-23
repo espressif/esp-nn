@@ -15,7 +15,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sdkconfig.h>
+#if defined(ESP_PLATFORM)
 #include <esp_memory_utils.h>
+#endif
 
 /*
  * Whether the MAC16 kernels may run on these buffers.

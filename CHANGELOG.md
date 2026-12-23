@@ -7,6 +7,7 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ### Fixed
 
+- Build outside ESP-IDF: `esp_memory_utils.h` and `soc/soc.h` are included only when `ESP_PLATFORM` is defined (#78, #81).
 - Softmax: rows with 512 or more values at the row maximum gave 127 for every output. They now give -128, because every probability is below half an output step. This also holds from 4096 such values, where the sum of the row passed `INT32_MAX` (#57, #59).
 
 ## [1.6.0] - 2026-11-27
