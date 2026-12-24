@@ -13,6 +13,7 @@ Setup per chip:
 - **ESP32-S31:** 320 MHz, data in internal memory. PIE runs on core 1 only, and ESP-IDF moves
   tasks that use the optimized kernels to core 1.
 - **ESP32:** 240 MHz, data in internal memory. Conv and depthwise run on the MAC16 unit.
+- **ESP32-C3:** 160 MHz, data in internal memory. No SIMD: the optimized kernels are plain C.
 
 The "Memory" column says where the tensors were.
 
@@ -35,6 +36,11 @@ The "Memory" column says where the tensors were.
 | ESP32 | input(8,8), filter(64x3x3x3), pad(0,0), stride(1,1) | 1555669 | 146380 | 10.63 | Internal |
 | ESP32 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 2766529 | 248834 | 11.12 | Internal |
 | ESP32 | input(8,8), filter(16x3x3x16), pad(0,0), stride(2,2), SAME | 405397 | 57879 | 7.00 | Internal |
+| ESP32-C3 | input(10,10), filter(64x1x1x64), pad(0,0), stride(1,1) | 5075293 | 2494522 | 2.03 | Internal |
+| ESP32-C3 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 325216 | 169087 | 1.92 | Internal |
+| ESP32-C3 | input(8,8), filter(64x3x3x3), pad(0,0), stride(1,1) | 1237914 | 531205 | 2.33 | Internal |
+| ESP32-C3 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 2202089 | 945690 | 2.33 | Internal |
+| ESP32-C3 | input(8,8), filter(16x3x3x16), pad(0,0), stride(2,2), SAME | 374592 | 169142 | 2.21 | Internal |
 
 The rows above come from bench_app runs:
 
@@ -44,6 +50,8 @@ The rows above come from bench_app runs:
 
 The ESP32 rows come from ESP32-D0WD-V3 revision v3.0 at 240 MHz, ESP-IDF v6.0, with no PSRAM.
 Each value is the median of 9 bench_app runs.
+
+The ESP32-C3 rows come from an ESP32-C3 at 160 MHz, ESP-IDF v5.5.1, median of 9 runs.
 
 ## Depthwise Convolution
 

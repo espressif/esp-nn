@@ -5,6 +5,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ## [Unreleased]
 
+### Performance
+
+- RISC-V chips without PIE (ESP32-C2, C3, C5, C6 and H2): convolution computes four output channels at a time.
+
 ### Fixed
 
 - Softmax: rows with 512 or more values at the row maximum gave 127 for every output. They now give -128, because every probability is below half an output step. This also holds from 4096 such values, where the sum of the row passed `INT32_MAX` (#57, #59).
