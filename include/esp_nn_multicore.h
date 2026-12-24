@@ -70,9 +70,10 @@ bool esp_nn_dual_core_active(void);
  * holds the worker; the kernel then runs single core. Only the worker is
  * arbitrated: kernels whose scratch is set with esp_nn_set_*_scratch_buf()
  * (conv, depthwise conv, softmax, mean, hard swish) share it, so those must
- * not run from two tasks at once. Pair every true return with
- * esp_nn_dual_core_end(), on every path. The worker scratch
- * (esp_nn_dual_core_scratch()) belongs to the holder.
+ * not run from two tasks at once, unless CONFIG_NN_PER_TASK_SCRATCH is on
+ * and each task sets its own buffers (see docs/scratch_buffers.md). Pair
+ * every true return with esp_nn_dual_core_end(), on every path. The worker
+ * scratch (esp_nn_dual_core_scratch()) belongs to the holder.
  */
 bool esp_nn_dual_core_begin(void);
 

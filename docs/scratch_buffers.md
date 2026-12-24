@@ -23,6 +23,21 @@ esp_nn_conv_s8(&input_dims, input, &filter_dims, filter, bias, &output_dims, out
 * The size depends on the target and on the ESP-NN version, as well as on the shapes. A size computed with one version is only valid for that version.
 * The set call stores a pointer that the kernels share, so two tasks must not run kernels that use the same buffer at the same time.
 
+## Several Tasks
+
+By default the scratch pointer is shared by all tasks, so two tasks that run kernels at the same time, for example a TensorFlow Lite Micro interpreter on each core, overwrite each other's pointer.
+
+With `CONFIG_NN_PER_TASK_SCRATCH` (ESP-NN > Scratch buffers per task), each task also keeps the pointer it sets (thread-local):
+
+* A task that has set a buffer uses its own. Tasks that each set their own buffer before their calls, as esp-tflite-micro's kernels do, can run kernels at the same time, on one core or both.
+* A task that has not set one uses the last buffer set by any task, as without the option. So a buffer set once and used from other tasks still works, but then those tasks must not run kernels at the same time.
+* A task that has set its own buffer keeps using it until it sets another one itself. Another task's set call no longer reaches it, so a buffer must not be changed or freed by a different task while the task that set it may still run kernels. For example, a task that reloads a model and replaces the buffer of an interpreter running in another task must have that task set the new buffer before freeing the old one.
+* Setting NULL leaves the calling task with no buffer, as without the option. It does not go back to the shared buffer.
+* On the ESP32-S3, the preferred buffers set with `esp_nn_set_conv_preferred_scratch_buf()` and `esp_nn_set_depthwise_conv_preferred_scratch_buf()` are kept per task in the same way. Each task that runs kernels at the same time as another must set its own preferred buffer, or NULL, or it uses the last one set by any task.
+* The batched fully connected call with a scratch buffer lends that buffer to the convolution for the call and then puts back the calling task's own pointer, or its use of the shared one. Other tasks are not affected.
+* A caller that relies on this can check `CONFIG_NN_PER_TASK_SCRATCH` at build time.
+* The thread-local pointers take a few dozen bytes in every task's stack.
+
 ## Scratch Sizes on Linux
 
 Tools that compute scratch sizes ahead of time, such as code generators, can build the real getters on Linux instead of copying their arithmetic. The getters for each target are in plain C files with no target code:

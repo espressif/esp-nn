@@ -81,6 +81,16 @@ build_idf_master_ansi:
     EXAMPLE_TARGETS: esp32 esp32s3 esp32c3 esp32c5 esp32p4 esp32s31
     IDF_EXTRA_FLAGS: "--preview -D SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ci.ansi"
 
+# Per-task scratch buffers (NN_PER_TASK_SCRATCH) on the chips with dual-core
+# kernels. The staging slug (master_per_task_scratch) comes from the job name,
+# and the emulator stage checks that the app was built this way.
+build_idf_master_per_task_scratch:
+  extends: .build_template
+  image: espressif/idf:latest
+  variables:
+    EXAMPLE_TARGETS: esp32s3 esp32p4
+    IDF_EXTRA_FLAGS: "-D SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ci.per_task_scratch"
+
 # The ESP32-P4 rev < v3 code paths in a rev v3 image, which esp-emu runs:
 # hardware loops in chunks of at most 7 iterations, and no esp.vldbc.8/16.ip
 # increments. The staging slug (master_p4_rev_lt_v3_paths) comes from the
@@ -178,8 +188,8 @@ emulate_tests:
     # 1.3.0 and later decode the Zcb instructions of the ESP32-C5 images
     # that IDF master builds.
     ESP_EMU_VERSION: "1.5.0"
-  # 38 emulated runs of up to EMU_TIMEOUT each, four at a time: at most
-  # ceil(38 / 4) * 600 s = 100 min, inside the timeout.
+  # 40 emulated runs of up to EMU_TIMEOUT each, four at a time: at most
+  # ceil(40 / 4) * 600 s = 100 min, inside the timeout.
   timeout: 2h
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'

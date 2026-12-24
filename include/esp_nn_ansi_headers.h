@@ -319,7 +319,9 @@ void esp_nn_fully_connected_per_ch_s8_batch_ansi(const int8_t *input_data,
  *              convolution scratch pointer to scratch and restores it on
  *              return. Do not run esp_nn_conv_s8 or
  *              esp_nn_set_conv_scratch_buf from another task at the same
- *              time.
+ *              time. With CONFIG_NN_PER_TASK_SCRATCH, the call changes
+ *              only the calling task's own convolution pointer, so other
+ *              tasks that set their own buffers can run kernels meanwhile.
  */
 void esp_nn_fully_connected_per_ch_s8_batch_scratch_ansi(const int8_t *input_data,
                                     const int32_t input_offset,

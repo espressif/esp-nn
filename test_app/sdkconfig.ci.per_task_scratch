@@ -1,0 +1,4 @@
+# Per-task scratch buffers (NN_PER_TASK_SCRATCH): the per_task_scratch suite
+# checks them, and every other suite runs with them on. Used by the
+# build_idf_master_per_task_scratch CI job.
+CONFIG_NN_PER_TASK_SCRATCH=y

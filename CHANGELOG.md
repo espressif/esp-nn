@@ -5,6 +5,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ## [Unreleased]
 
+### Added
+
+- `CONFIG_NN_PER_TASK_SCRATCH` (default off): each task also keeps the scratch buffer it sets with `esp_nn_set_<op>_scratch_buf()` (thread-local). Tasks that each set their own buffer can run kernels at the same time, for example a TensorFlow Lite Micro interpreter on each core; a task that has not set one uses the last buffer set by any task, as before. It covers the scratch buffers of convolution, depthwise convolution, softmax and hard swish on the ESP32-S3, convolution and depthwise convolution on the ESP32, convolution, depthwise convolution and softmax on the ESP32-P4 and ESP32-S31, and the generic softmax. Off, nothing changes.
+
 ### Fixed
 
 - Softmax: rows with 512 or more values at the row maximum gave 127 for every output. They now give -128, because every probability is below half an output step. This also holds from 4096 such values, where the sum of the row passed `INT32_MAX` (#57, #59).

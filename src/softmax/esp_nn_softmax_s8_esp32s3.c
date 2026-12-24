@@ -9,14 +9,15 @@
  */
 
 #include <stdint.h>
+#include "esp_nn_scratch_ptr.h"
 #include "softmax_common.h"
 #include <esp_nn_ansi_headers.h>
 
-static int32_t *scratch_buf_s3 = NULL;
+ESP_NN_SCRATCH_PTR(int32_t *, scratch_buf_s3);
 
 void esp_nn_set_softmax_scratch_buf_esp32s3(void *buffer)
 {
-    scratch_buf_s3 = (int32_t *) buffer;
+    ESP_NN_SCRATCH_SET(scratch_buf_s3, (int32_t *) buffer);
 }
 
 /* Find max of int8 array: SIMD for len >= 32, scalar for smaller */
@@ -76,7 +77,8 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
                                 const int32_t diff_min,
                                 int8_t *output_data)
 {
-    if (scratch_buf_s3 == NULL) {
+    int32_t *const scratch = ESP_NN_SCRATCH_GET(scratch_buf_s3);
+    if (scratch == NULL) {
         /* No scratch: compute via the reference path instead of silently
          * writing nothing. */
         esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
@@ -95,8 +97,8 @@ void esp_nn_softmax_s8_esp32s3(const int8_t *input_data,
      * evaluate them once (identical arithmetic to the per-element path, so
      * bit-exact by construction) and index by max - in. exp_sum_lut holds
      * the accumulation-scaled value used for sum_of_exps. */
-    int32_t *exp_lut = scratch_buf_s3;
-    int32_t *exp_sum_lut = scratch_buf_s3 + 256;
+    int32_t *exp_lut = scratch;
+    int32_t *exp_sum_lut = scratch + 256;
     for (int32_t d = 0; d < 256; d++) {
         const int32_t diff = -d;
         if (diff >= diff_min) {
