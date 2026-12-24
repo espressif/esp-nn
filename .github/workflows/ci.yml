@@ -86,6 +86,39 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+  # Per-task scratch buffers (NN_PER_TASK_SCRATCH) on the chips with dual-core
+  # kernels. The staging slug (master_per_task_scratch) tells the emulate job
+  # to check that the app was built this way.
+  build_per_task_scratch:
+    name: build (IDF master, per-task scratch)
+    runs-on: ubuntu-latest
+    container: espressif/idf:latest
+    env:
+      PEDANTIC_FLAGS: "-Werror -Wno-error=cpp -Werror=unused-variable -Werror=unused-but-set-variable -Werror=unused-function"
+      IDF_SLUG: master_per_task_scratch
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build test_app
+        shell: bash
+        working-directory: test_app
+        run: |
+          . "${IDF_PATH}/export.sh"
+          export CI_PROJECT_DIR="${GITHUB_WORKSPACE}"
+          export EXTRA_CFLAGS="${PEDANTIC_FLAGS}" EXTRA_CXXFLAGS="${PEDANTIC_FLAGS}"
+          for target in esp32s3 esp32p4; do
+            idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci.per_task_scratch" \
+              set-target "${target}" build
+            ../tools/ci/stage_merged_bin.sh "${target}"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bins-master_per_task_scratch
+          path: test_app/ci_bins/
+          if-no-files-found: ignore
+          retention-days: 1
+
   # bench_app measures cycles on hardware. CI only keeps it building.
   bench_app:
     name: bench_app (IDF ${{ matrix.idf }})
@@ -142,10 +175,10 @@ jobs:
           python3 ../tools/ci/check_hwloop_rules.py build/test_app.elf
 
   emulate:
-    needs: build
+    needs: [build, build_per_task_scratch]
     runs-on: ubuntu-latest
-    # 33 emulated runs of up to EMU_TIMEOUT each, four at a time: at most
-    # ceil(33 / 4) * 600 s = 90 min, inside the timeout.
+    # 35 emulated runs of up to EMU_TIMEOUT each, four at a time: at most
+    # ceil(35 / 4) * 600 s = 90 min, inside the timeout.
     timeout-minutes: 120
     env:
       EMU_TIMEOUT: "600"

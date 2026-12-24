@@ -10,7 +10,8 @@ set(COMPONENT_SRCS "src/test_utils.c"
                    "src/softmax_test.c"
                    "src/hard_swish_test.c"
                    "src/mean_test.c"
-                   "src/multicore_test.c")
+                   "src/multicore_test.c"
+                   "src/per_task_scratch_test.c")
 
 set(COMPONENT_REQUIRES )
 set(COMPONENT_PRIV_REQUIRES esp-nn)
