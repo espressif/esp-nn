@@ -13,9 +13,10 @@
 // limitations under the License.
 
 #include "softmax_common.h"
+#include "esp_nn_scratch_ptr.h"
 #include <stdio.h>
 
-static int32_t *scratch_buf = NULL;
+ESP_NN_SCRATCH_PTR(int32_t *, scratch_buf);
 
 /**
  * @brief   Get scratch buffer size needed by softmax function
@@ -40,7 +41,7 @@ int32_t esp_nn_get_softmax_scratch_size_opt(const int32_t width, const int32_t h
  */
 void esp_nn_set_softmax_scratch_buf_opt(void *buffer)
 {
-    scratch_buf = (int32_t *) buffer;
+    ESP_NN_SCRATCH_SET(scratch_buf, (int32_t *) buffer);
 }
 
 void esp_nn_softmax_s8_opt(const int8_t *input_data,
@@ -51,7 +52,8 @@ void esp_nn_softmax_s8_opt(const int8_t *input_data,
                            const int32_t diff_min,
                            int8_t *output_data)
 {
-    if (scratch_buf == NULL) {
+    int32_t *const scratch = ESP_NN_SCRATCH_GET(scratch_buf);
+    if (scratch == NULL) {
         printf("%s error! scratch buffer not set\n", __FUNCTION__);
         return;
     }
@@ -82,7 +84,7 @@ void esp_nn_softmax_s8_opt(const int8_t *input_data,
             if (input_diff >= diff_min) {
                 const int32_t input_diff_rescaled = SAT_HIGH_MUL(input_diff * mask, mult);
                 const int32_t exp_raw = esp_nn_exp_on_negative_values(input_diff_rescaled);
-                scratch_buf[col] = exp_raw; // store to avoid duplicate calculation later
+                scratch[col] = exp_raw; // store to avoid duplicate calculation later
                 sum_of_exps_64 += DIV_POW2(exp_raw, ACCUM_BITS);
             }
         }
@@ -95,7 +97,7 @@ void esp_nn_softmax_s8_opt(const int8_t *input_data,
         for (col = 0; col < width; col++) {
             input_diff = in_ptr[col] - max_in_row;
             if (input_diff >= diff_min) {
-                int32_t exp_raw = scratch_buf[col];
+                int32_t exp_raw = scratch[col];
                 const int32_t shifted_output = SAT_HIGH_MUL(shifted_scale, exp_raw);
                 const int32_t result = SOFTMAX_DIV_POW2(shifted_output, bits_over_unit) - 128;
                 out_ptr[col] = (int8_t) esp_nn_saturate8(result);

@@ -57,6 +57,24 @@ config NN_ESP32_MAC16
       in PSRAM run the generic kernels, but the getters still ask for the
       MAC16 scratch. Turn this off there when the arena is in PSRAM.
 
+config NN_PER_TASK_SCRATCH
+   bool "Scratch buffers per task"
+   default n
+   help
+      Each task also keeps the scratch buffer that it sets with
+      esp_nn_set_<op>_scratch_buf() (thread-local). A task that has set
+      one uses its own, so tasks that each set their own buffer can run
+      kernels at the same time, for example a TensorFlow Lite Micro
+      interpreter on each core. A task that has not set one uses the last
+      buffer set by any task, as without this option.
+      A task that has set its own buffer keeps using it until it sets
+      another one itself, so a buffer must not be changed or freed by a
+      different task while the task that set it may still run kernels.
+      Setting NULL leaves that task with no buffer; it does not go back
+      to the shared one.
+      The thread-local pointers take a few dozen bytes in every task's
+      stack. Off, the kernels keep one shared pointer as before.
+
 menu "Dual-core worker"
    depends on NN_OPTIMIZED && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && !FREERTOS_UNICORE
 
