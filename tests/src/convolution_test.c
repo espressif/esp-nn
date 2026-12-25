@@ -1433,7 +1433,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 103; itr++) {
+    for (int itr = 0; itr < 106; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2351,6 +2351,24 @@ void esp_nn_conv_s8_test()
             continue;
 #endif
             break;
+        /* 103-105: output channels that are not a multiple of 4. The RISC-V
+         * generic kernel hands over from its groups of four to the remaining
+         * one, two or three channels. */
+        case 103: // 1x1, stride 2, 7 output channels (4 + 3)
+            in_wd = 6; in_ht = 6; in_channels = 8; out_channels = 7;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
+            break;
+        case 104: // 3x3, one input channel, 6 output channels (4 + 2)
+            in_wd = 8; in_ht = 8; in_channels = 1; out_channels = 6;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 105: // 3x3 pad 1 (clipped windows), 5 output channels (4 + 1), bias == NULL
+            in_wd = 7; in_ht = 7; in_channels = 3; out_channels = 5;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2485,6 +2503,11 @@ void esp_nn_conv_s8_test()
         }
 
         /* Case 84: one shift outside the fast requant range */
+        if (itr >= 103 && itr <= 105) { /* multipliers far enough apart to tell channels apart */
+            for (int i = 0; i < out_channels; i++) {
+                out_mult[i] = 0x40000000 + i * 0x08000000;
+            }
+        }
         if (itr == 84) {
             out_shift[out_channels - 1] = -23;
         }
@@ -2571,7 +2594,7 @@ void esp_nn_conv_s8_test()
                                     .stride = {stride_wd, stride_ht}, .padding = {pad_wd, pad_ht},
                                     .dilation = {0, 0}, .activation = {activation_min, activation_max}};
         quant_data_t quant_data = {.shift = out_shift, .mult = out_mult};
-        const int32_t *test_bias = itr == 25 ? NULL : bias;
+        const int32_t *test_bias = (itr == 25 || itr == 105) ? NULL : bias;
 
         int scratch_buf_size = esp_nn_get_conv_scratch_size(&input_dims, &filter_dims,
                                                             &output_dims, &conv_params);

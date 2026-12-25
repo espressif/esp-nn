@@ -7,7 +7,7 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 ### Performance
 
-- RISC-V chips without PIE (ESP32-C2, C3, C5, C6 and H2): convolution computes four output channels at a time.
+- Convolution on RISC-V: the generic kernel computes four output channels at a time. ESP32-C2, C3, C5, C6 and H2 use it for every convolution. ESP32-P4 and ESP32-S31 use it for small filter windows and for the last output rows of some convolutions.
 
 ### Fixed
 
