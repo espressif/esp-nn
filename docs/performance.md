@@ -13,6 +13,7 @@ Setup per chip:
 - **ESP32-S31:** 320 MHz, data in internal memory. PIE runs on core 1 only, and ESP-IDF moves
   tasks that use the optimized kernels to core 1.
 - **ESP32:** 240 MHz, data in internal memory. Conv and depthwise run on the MAC16 unit.
+- **ESP32-C3:** 160 MHz, data in internal memory. No SIMD: the optimized kernels are plain C.
 
 The "Memory" column says where the tensors were.
 
@@ -35,6 +36,11 @@ The "Memory" column says where the tensors were.
 | ESP32 | input(8,8), filter(64x3x3x3), pad(0,0), stride(1,1) | 1555669 | 146380 | 10.63 | Internal |
 | ESP32 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 2766529 | 248834 | 11.12 | Internal |
 | ESP32 | input(8,8), filter(16x3x3x16), pad(0,0), stride(2,2), SAME | 405397 | 57879 | 7.00 | Internal |
+| ESP32-C3 | input(10,10), filter(64x1x1x64), pad(0,0), stride(1,1) | 5075293 | 2494522 | 2.03 | Internal |
+| ESP32-C3 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 325216 | 169087 | 1.92 | Internal |
+| ESP32-C3 | input(8,8), filter(64x3x3x3), pad(0,0), stride(1,1) | 1237914 | 531205 | 2.33 | Internal |
+| ESP32-C3 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 2202089 | 945690 | 2.33 | Internal |
+| ESP32-C3 | input(8,8), filter(16x3x3x16), pad(0,0), stride(2,2), SAME | 374592 | 169142 | 2.21 | Internal |
 
 The rows above come from bench_app runs:
 
@@ -44,6 +50,27 @@ The rows above come from bench_app runs:
 
 The ESP32 rows come from ESP32-D0WD-V3 revision v3.0 at 240 MHz, ESP-IDF v6.0, with no PSRAM.
 Each value is the median of 9 bench_app runs.
+
+The ESP32-C3 rows come from an ESP32-C3 at 160 MHz, ESP-IDF v5.5.1, median of 9 runs.
+They were measured with an earlier loop order of this kernel and were not repeated.
+
+The next table compares the generic RISC-V kernel before and after it computed four output
+channels at a time, on an ESP32-C3 at 160 MHz with ESP-IDF v6.0.3. It gives cycles, with the
+same filters in internal RAM and in flash. It comes from a standalone benchmark, not from
+bench_app.
+
+| Input | Filter | Filter bytes | RAM: before | RAM: after | Speedup | Flash: before | Flash: after | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10x10x64 | 64x1x1x64 | 4096 | 3354874 | 2557165 | 1.31x | 3457272 | 2711702 | 1.27x |
+| 6x6x128 | 128x1x1x128 | 16384 | 4413404 | 3249272 | 1.36x | 5387584 | 3580774 | 1.50x |
+| 4x4x256 | 256x1x1x256 | 65536 | 7484965 | 5398056 | 1.39x | 12424889 | 6391054 | 1.94x |
+| 8x8x16 | 16x3x3x16 | 2304 | 719765 | 446678 | 1.61x | 741441 | 487720 | 1.52x |
+| 8x8x3 | 64x3x3x3 | 1728 | 1318727 | 556449 | 2.37x | 1318728 | 587868 | 2.24x |
+| 5x5x64 | 64x3x3x64 | 36864 | 2407598 | 1574133 | 1.53x | 4012438 | 2087580 | 1.92x |
+| 4x4x64 | 112x3x3x64 | 64512 | 1872447 | 1225919 | 1.53x | 3121828 | 1946382 | 1.60x |
+| 3x3x64 | 64x3x3x64, one output pixel | 36864 | 267016 | 267030 | 1.00x | 452820 | 453732 | 1.00x |
+| 1x1x256 | 256x1x1x256, one output pixel | 65536 | 467970 | 467998 | 1.00x | 784746 | 785072 | 1.00x |
+| 3x3x16 | 16x3x3x16, one output pixel | 2304 | 20021 | 12875 | 1.56x | 20597 | 14015 | 1.47x |
 
 ## Depthwise Convolution
 
