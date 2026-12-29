@@ -16,7 +16,7 @@
 #include "test_utils.h"
 
 /* Scratch guard: sized to absorb an overflow, not just detect it */
-#define SCRATCH_GUARD_SZ    (16 * 1024)
+#define SCRATCH_GUARD_SZ    (32 * 1024)
 #define SCRATCH_GUARD_BYTE  0x5a
 
 /*
@@ -193,7 +193,7 @@ void esp_nn_depthwise_conv_s8_test()
     // The 27-32 block carries the large channel counts that regressed the P4
     // PIE path: its offset/bias workspace used to stop at 256 channels and
     // silently produced incorrect results above that limit.
-    for (int itr = 0; itr < 85; itr++) {
+    for (int itr = 0; itr < 88; itr++) {
         bool no_bias = false;
         /* Defaults. 53-56 use the full activation range and other offsets. */
         out_offset = 7;
@@ -1111,6 +1111,46 @@ void esp_nn_depthwise_conv_s8_test()
             stride_wd = 1;
             stride_ht = 1;
             break;
+        case 85: // 3x3x8, 5x5 filter, pad 2, input misaligned by 3: on S3
+                 // the s16 row tiles hold 5 rows, more than the input
+            input_wd = 3;
+            input_ht = 3;
+            filter_ht = 5;
+            filter_wd = 5;
+            ch_mult = 1;
+            channels = 8;
+            pad_wd = 2;
+            pad_ht = 2;
+            stride_wd = 1;
+            stride_ht = 1;
+            break;
+        case 86: // 2x2x8, 3x3 filter, pad 1, input misaligned by 3: the S3
+                 // 3x3 8-channel branch sends it to the reference
+            input_wd = 2;
+            input_ht = 2;
+            filter_ht = 3;
+            filter_wd = 3;
+            ch_mult = 1;
+            channels = 8;
+            pad_wd = 1;
+            pad_ht = 1;
+            stride_wd = 1;
+            stride_ht = 1;
+            break;
+        case 87: // 20x1x64, 6x9 filter, pad (2, 4), input misaligned by 3:
+                 // on S3 the row tiles hold 9 rows of a 1-row input, about
+                 // 20 KB more than the whole input
+            input_wd = 20;
+            input_ht = 1;
+            filter_ht = 9;
+            filter_wd = 6;
+            ch_mult = 1;
+            channels = 64;
+            pad_wd = 2;
+            pad_ht = 4;
+            stride_wd = 1;
+            stride_ht = 1;
+            break;
         default:
             input_wd = 6;
             input_ht = 6;
@@ -1171,7 +1211,7 @@ void esp_nn_depthwise_conv_s8_test()
         input = (int8_t *) (((uint32_t) input_orig + 15) & ~15);
         if (itr == 21) {
             input += 1;
-        } else if (itr == 40 || itr == 51) {
+        } else if (itr == 40 || itr == 51 || itr == 85 || itr == 86 || itr == 87) {
             input += 3;
         }
         out_data_c = (int8_t *) (((uint32_t) out_c_orig + 15) & ~15);

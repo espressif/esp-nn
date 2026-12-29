@@ -585,7 +585,11 @@ static inline int esp_nn_depthwise_conv_scratch_size_esp32s3_impl(const data_dim
             int input_size = input_wd * input_ht * channels;
             int total_s16 = 2 * (filter_size + input_size);
             if (total_s16 <= 48 * 1024) {
-                return total_s16 + 32;
+                /* A misaligned input takes the row tiles even here. They
+                 * hold filter_ht rows, padding rows too, which can be more
+                 * than the whole input. */
+                const int tile_size = input_wd * filter_ht * channels;
+                return 2 * (filter_size + max(input_size, tile_size)) + 32;
             } else {
                 /* Tiled: only need filter_s16 + tile buffer (filter_ht rows of input s16) */
                 int tile_rows = filter_ht;
