@@ -15,4 +15,10 @@ if(ESP_NN_TEST_REV_LT_V3_PATHS)
     idf_build_set_property(COMPILE_DEFINITIONS "ESP_NN_HWLOOP_MAX_COUNT=7" APPEND)
     idf_build_set_property(COMPILE_DEFINITIONS "ESP_NN_VLDBC_IP_BROKEN=1" APPEND)
 endif()
+
+# -D ESP_NN_TEST_EMPTY_LOG_ERROR=1 builds without the error messages, with the
+# line that README.md gives for ESP-IDF projects.
+if(ESP_NN_TEST_EMPTY_LOG_ERROR)
+    idf_build_set_property(COMPILE_OPTIONS "-DESP_NN_LOG_ERROR(...)=" APPEND)
+endif()
 project(test_app)

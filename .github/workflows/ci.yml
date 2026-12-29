@@ -174,6 +174,28 @@ jobs:
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci.p4_rev_lt_v3" set-target esp32p4 build
           python3 ../tools/ci/check_hwloop_rules.py build/test_app.elf
 
+  # An empty ESP_NN_LOG_ERROR must keep building, and must remove every printf.
+  # The two targets compile all the files that use the macro.
+  empty_log_error:
+    name: empty ESP_NN_LOG_ERROR
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v5.5
+    env:
+      PEDANTIC_FLAGS: "-Werror -Wno-error=cpp -Werror=unused-variable -Werror=unused-but-set-variable -Werror=unused-function"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build test_app and check for printf
+        shell: bash
+        working-directory: test_app
+        run: |
+          . "${IDF_PATH}/export.sh"
+          export EXTRA_CFLAGS="${PEDANTIC_FLAGS}" EXTRA_CXXFLAGS="${PEDANTIC_FLAGS}"
+          for target in esp32s3 esp32p4; do
+            idf.py -D ESP_NN_TEST_EMPTY_LOG_ERROR=1 set-target "${target}" build
+            ../tools/ci/check_no_printf.sh
+          done
+
   emulate:
     needs: [build, build_per_task_scratch]
     runs-on: ubuntu-latest

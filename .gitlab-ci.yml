@@ -114,6 +114,19 @@ build_idf_v5.5_p4_rev_lt_v3:
     - idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci.p4_rev_lt_v3" set-target esp32p4 build
     - python3 ${CI_PROJECT_DIR}/tools/ci/check_hwloop_rules.py build/test_app.elf
 
+# An empty ESP_NN_LOG_ERROR must keep building, and must remove every printf.
+# The two targets compile all the files that use the macro. The images are not
+# staged for the test stage.
+build_empty_log_error:
+  extends: .build_base
+  image: espressif/idf:release-v5.5
+  script:
+    - cd ${CI_PROJECT_DIR}/test_app
+    - for TARGET in esp32s3 esp32p4; do
+    - idf.py -D ESP_NN_TEST_EMPTY_LOG_ERROR=1 set-target $TARGET build
+    - ${CI_PROJECT_DIR}/tools/ci/check_no_printf.sh
+    - done
+
 build_idf_v6.0:
   extends: .build_template
   image: espressif/idf:release-v6.0
