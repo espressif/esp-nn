@@ -130,10 +130,13 @@ extern void esp_nn_conv_s8_1x1(const int8_t *input,
 /* Debug heap checks - opt-in: a full heap walk per conv call is far too
  * expensive (and too fragile) to ship enabled. */
 #ifdef ESP_NN_DEBUG_HEAP_CHECK
+#include <stdio.h>
 #include "esp_heap_caps.h"
+/* printf, not ESP_NN_LOG_ERROR: an empty macro would drop the only result of
+ * the walk. */
 #define CONV_HEAP_CHECK(tag) do { \
     if (!heap_caps_check_integrity_all(false)) { \
-        ESP_NN_LOG_ERROR("CONV HEAP CORRUPT: %s\n", tag); \
+        printf("CONV HEAP CORRUPT: %s\n", tag); \
     } \
 } while(0)
 #else

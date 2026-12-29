@@ -94,10 +94,22 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 ### Error Messages
 
 * A few optimized kernels print an error message with `printf`, for example when a scratch buffer was not set.
-* To build without `printf`, define `ESP_NN_LOG_ERROR` on the compiler command line, for example as an empty macro: `-D'ESP_NN_LOG_ERROR(...)='`. It can also call a logging function of your own.
+* The kernel then returns with the output unwritten. It returns `void`, so the message is the only sign of the error.
+* To build without `printf`, define `ESP_NN_LOG_ERROR` on the compiler command line as an empty macro: `-D'ESP_NN_LOG_ERROR(...)='`. A missing scratch buffer then fails silently.
 * In an ESP-IDF project, add it to the project `CMakeLists.txt`, after `include($ENV{IDF_PATH}/tools/cmake/project.cmake)` and before `project()`:
   ```cmake
   idf_build_set_property(COMPILE_OPTIONS "-DESP_NN_LOG_ERROR(...)=" APPEND)
+  ```
+* To call a logging function of your own, write a header that declares the function and defines the macro. Each message ends with a newline.
+  ```c
+  /* my_esp_nn_log.h */
+  #pragma once
+  void my_log_error(const char *format, ...);
+  #define ESP_NN_LOG_ERROR(...)   my_log_error(__VA_ARGS__)
+  ```
+  Then set `ESP_NN_LOG_HEADER` to this header: `-D'ESP_NN_LOG_HEADER="my_esp_nn_log.h"'`. Give the full path, or add its directory to the include path. In an ESP-IDF project, add this line at the same place as above:
+  ```cmake
+  idf_build_set_property(COMPILE_DEFINITIONS "ESP_NN_LOG_HEADER=\"${CMAKE_SOURCE_DIR}/my_esp_nn_log.h\"" APPEND)
   ```
 
 ### ESP32-P4: PIE Kernels in Several Tasks
