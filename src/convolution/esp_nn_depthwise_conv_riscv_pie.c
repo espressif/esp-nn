@@ -5,6 +5,7 @@
  */
 
 #include <esp_nn_defs.h>
+#include "esp_nn_scratch_ptr.h"
 #include <common_functions.h>
 #include <esp_nn_multicore.h>
 #include <stdlib.h>
@@ -69,11 +70,11 @@ void esp_nn_depthwise_conv_s8_opt(const data_dims_t *input_dims,
                                    const dw_conv_params_t *conv_params,
                                    const quant_data_t *quant_data);
 
-static int32_t *scratch_buffer = NULL;
+ESP_NN_SCRATCH_PTR(int32_t *, scratch_buffer);
 
 void esp_nn_set_depthwise_conv_scratch_buf_riscv_pie(const void *buf)
 {
-    scratch_buffer = (int32_t *) buf;
+    ESP_NN_SCRATCH_SET(scratch_buffer, (int32_t *) buf);
 }
 
 /* Requantizes np (up to 32) positions x block_ch channels of acc (16 lanes per
@@ -838,7 +839,7 @@ static bool dw_pie_rows_split(const data_dims_t *input_dims,
                 input_data + in_row_off * input_dims->width * input_dims->channels,
                 filter_dims, filter_data, bias, &outd1,
                 out_data + (int32_t)h0 * output_dims->width * output_dims->channels,
-                &params1, quant_data, scratch_buffer, slab_bytes, edge_bytes,
+                &params1, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer), slab_bytes, edge_bytes,
                 0, input_dims->channels);
     }
     esp_nn_dual_core_wait();
@@ -890,7 +891,7 @@ static bool dw_pie_ch_split(const data_dims_t *input_dims,
     }
     depthwise_conv_s8_ch1_pie_impl(input_dims, input_data, filter_dims, filter_data, bias,
                                    output_dims, out_data, conv_params, quant_data,
-                                   scratch_buffer, slab_bytes, edge_bytes, cs, channels);
+                                   ESP_NN_SCRATCH_GET(scratch_buffer), slab_bytes, edge_bytes, cs, channels);
     esp_nn_dual_core_wait();
     esp_nn_dual_core_end();
     return true;
@@ -909,7 +910,7 @@ void esp_nn_depthwise_conv_s8_riscv_pie(const data_dims_t *input_dims,
     ESP_NN_PIE_ENABLE();
 
     if (dw_pie_ch1_ok(input_dims, conv_params)) {
-        if (scratch_buffer == NULL) {
+        if (ESP_NN_SCRATCH_GET(scratch_buffer) == NULL) {
             esp_nn_depthwise_conv_s8_opt(input_dims, input_data, filter_dims,
                                           filter_data, bias, output_dims,
                                           out_data, conv_params, quant_data);
@@ -927,7 +928,7 @@ void esp_nn_depthwise_conv_s8_riscv_pie(const data_dims_t *input_dims,
                                slab_bytes, edge_bytes)) {
             depthwise_conv_s8_ch1_pie_impl(input_dims, input_data, filter_dims, filter_data,
                                            bias, output_dims, out_data, conv_params,
-                                           quant_data, scratch_buffer, slab_bytes, edge_bytes,
+                                           quant_data, ESP_NN_SCRATCH_GET(scratch_buffer), slab_bytes, edge_bytes,
                                            0, input_dims->channels);
         }
         return;

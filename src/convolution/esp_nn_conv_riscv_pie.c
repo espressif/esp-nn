@@ -47,6 +47,7 @@
  */
 
 #include <stddef.h>
+#include "esp_nn_scratch_ptr.h"
 #include <stdio.h>
 #include <esp_nn_defs.h>
 #include <esp_nn_ansi_headers.h>
@@ -70,7 +71,8 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                               const conv_params_t *conv_params,
                               const quant_data_t *quant_data);
 
-static int16_t *scratch_buffer = NULL;
+ESP_NN_SCRATCH_PTR(int16_t *, scratch_buffer);
+ESP_NN_SCRATCH_BORROW_DECL(scratch_buffer);
 
 /*
  * XACC dot of `rows` filter rows against strided input rows, double-buffered
@@ -1652,18 +1654,17 @@ static void esp_nn_conv_s8_tiled(
 
 void esp_nn_set_conv_scratch_buf_riscv_pie(void *buf)
 {
-    scratch_buffer = (int16_t *) buf;
+    ESP_NN_SCRATCH_SET(scratch_buffer, (int16_t *) buf);
 }
 
 void esp_nn_conv_scratch_borrow_riscv_pie(void *buf, void **scratch)
 {
-    *scratch = scratch_buffer;
-    scratch_buffer = (int16_t *) buf;
+    ESP_NN_SCRATCH_BORROW(scratch_buffer, (int16_t *) buf, scratch);
 }
 
 void esp_nn_conv_scratch_restore_riscv_pie(void *scratch)
 {
-    scratch_buffer = (int16_t *) scratch;
+    ESP_NN_SCRATCH_RESTORE(scratch_buffer, (int16_t *) scratch);
 }
 
 typedef void (*conv_s8_pie_fn_t)(const data_dims_t *, const int8_t *,
@@ -1822,7 +1823,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
 {
     ESP_NN_PIE_ENABLE();
 
-    if (scratch_buffer == NULL) {
+    if (ESP_NN_SCRATCH_GET(scratch_buffer) == NULL) {
         printf("esp_nn_conv error! scratch_buffer not set!\n");
         return;
     }
@@ -1857,7 +1858,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
             if (esp_nn_conv_s8_grouped_repack(
                     esp_nn_conv_s8_riscv_pie, input_dims, input,
                     filter_dims, filter_data, bias, output_dims, out_data,
-                    conv_params, quant_data, scratch_buffer, total, inner)) {
+                    conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer), total, inner)) {
                 return;
             }
         }
@@ -1903,7 +1904,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                     esp_nn_conv_s8_1x1(&in1, input + off * input_dims->channels,
                                        filter_data, bias, &outd1,
                                        out_data + off * output_dims->channels,
-                                       conv_params, quant_data, scratch_buffer);
+                                       conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
                     esp_nn_dual_core_wait();
                     esp_nn_dual_core_end();
                     return;
@@ -1913,7 +1914,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
         }
         esp_nn_conv_s8_1x1(input_dims, input, filter_data, bias,
                            output_dims, out_data, conv_params, quant_data,
-                           scratch_buffer);
+                           ESP_NN_SCRATCH_GET(scratch_buffer));
     } else if (pad_wd == 0 && pad_ht == 0 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels >= 128 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels
@@ -1926,17 +1927,17 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * bit-identical. */
         esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data, bias,
                               output_dims, out_data, conv_params, quant_data,
-                              scratch_buffer);
+                              ESP_NN_SCRATCH_GET(scratch_buffer));
     } else if (pad_wd == 0 && pad_ht == 0 &&
                filter_wd * input_dims->channels >= 16) {
         /* No-pad, channels large enough for PIE: use direct padded path */
         if (!conv_pie_rows_split(esp_nn_conv_s8_padded, input_dims, input,
                                  filter_dims, filter_data, bias, output_dims,
                                  out_data, conv_params, quant_data,
-                                 scratch_buffer)) {
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
             esp_nn_conv_s8_padded(input_dims, input, filter_dims, filter_data, bias,
                                   output_dims, out_data, conv_params, quant_data,
-                                  scratch_buffer);
+                                  ESP_NN_SCRATCH_GET(scratch_buffer));
         }
     } else if ((pad_wd != 0 || pad_ht != 0) &&
                filter_wd * input_dims->channels >= 16 &&
@@ -1951,23 +1952,23 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * throughput (32 B/iteration, double-buffered). */
         esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data, bias,
                              output_dims, out_data, conv_params, quant_data,
-                             scratch_buffer);
+                             ESP_NN_SCRATCH_GET(scratch_buffer));
     } else if (filter_wd * filter_ht * input_dims->channels >= 16) {
         /* Small in_ch but window_len >= 16: use im2col for zero-waste PIE.
          * Also handles padded cases naturally. */
         if (!conv_pie_rows_split(esp_nn_conv_s8_im2col, input_dims, input,
                                  filter_dims, filter_data, bias, output_dims,
                                  out_data, conv_params, quant_data,
-                                 scratch_buffer)) {
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
             esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data, bias,
                                   output_dims, out_data, conv_params, quant_data,
-                                  scratch_buffer);
+                                  ESP_NN_SCRATCH_GET(scratch_buffer));
         }
     } else if (pad_wd != 0 || pad_ht != 0) {
         /* Padded case with very small window: use tiled path */
         esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data, bias,
                              output_dims, out_data, conv_params, quant_data,
-                             scratch_buffer);
+                             ESP_NN_SCRATCH_GET(scratch_buffer));
     } else {
         /* Tiny output: fall back to generic opt */
         esp_nn_conv_s8_opt(input_dims, input, filter_dims, filter_data, bias,

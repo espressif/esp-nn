@@ -23,6 +23,7 @@
  */
 
 #include <stdint.h>
+#include "esp_nn_scratch_ptr.h"
 #include <string.h>
 #include <esp_nn_defs.h>
 #include <esp_nn_ansi_headers.h>
@@ -43,11 +44,11 @@ static inline uint32_t dw_pair256(int8_t lo, int8_t hi)
     return ((uint32_t) (uint8_t) lo << 8) | ((uint32_t) (uint8_t) hi << 24);
 }
 
-static int16_t *dw_scratch_esp32;
+ESP_NN_SCRATCH_PTR(int16_t *, dw_scratch_esp32);
 
 void esp_nn_set_depthwise_conv_scratch_buf_esp32(const void *buf)
 {
-    dw_scratch_esp32 = (int16_t *) (((uintptr_t) buf + 3) & ~3);
+    ESP_NN_SCRATCH_SET(dw_scratch_esp32, (int16_t *) (((uintptr_t) buf + 3) & ~3));
 }
 
 /* Scratch layout (esp_nn_depthwise_conv_scratch_size_esp32_impl): the s16
@@ -84,7 +85,7 @@ void dw_s8_mac16(const data_dims_t *input_dims,
 
     const dw_layout_t l = *layout;
     const int32_t plane_len = l.plane_wd * DW_ROWS;
-    int16_t *planes = dw_scratch_esp32;
+    int16_t *planes = ESP_NN_SCRATCH_GET(dw_scratch_esp32);
     int32_t *sums = (int32_t *) (planes + l.chunk * plane_len);
 
     /* Input columns that land in the planes. */
@@ -214,8 +215,8 @@ void esp_nn_depthwise_conv_s8_esp32(const data_dims_t *input_dims,
 {
     dw_layout_t l;
     if (dw_esp32_layout(input_dims, filter_dims, output_dims, conv_params, &l) &&
-            dw_scratch_esp32 &&
-            esp32_mac16_data_ok(input_data, filter_data, out_data, dw_scratch_esp32)) {
+            ESP_NN_SCRATCH_GET(dw_scratch_esp32) &&
+            esp32_mac16_data_ok(input_data, filter_data, out_data, ESP_NN_SCRATCH_GET(dw_scratch_esp32))) {
         dw_s8_mac16(input_dims, input_data, filter_dims, filter_data, bias,
                     output_dims, out_data, conv_params, quant_data, &l);
         return;

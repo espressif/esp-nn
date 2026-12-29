@@ -68,7 +68,8 @@ EXPECTED_SUITES = (
     'depthwise_conv_s8', 'conv_s8', 'relu6_s8', 'avg_pool_s8', 'max_pool_s8',
     'fc_s8', 'fc_per_ch_s8', 'fc_per_ch_s8_batch', 'fc_per_ch_s8_batch_1x1',
     'fc_align_s8', 'alignment_s8', 'fc_large_s8', 'fc_dual_core_s8',
-    'softmax_s8', 'hard_swish_s8', 'mean_nhwc_s8', 'dual_core',
+    'softmax_s8', 'hard_swish_s8', 'mean_nhwc_s8', 'per_task_scratch',
+    'dual_core',
 )
 
 # Each of these is printed once per boot (the ROM banner and the reset-reason
@@ -106,6 +107,12 @@ DUAL_CORE_RE = re.compile(r'^DUAL_CORE: active')
 REV_LT_V3_TAG = 'rev_lt_v3_paths'
 REV_LT_V3_RE = re.compile(r'^REV_LT_V3_PATHS: ')
 
+# An image staged under a name with this tag is test_app built with
+# sdkconfig.ci.per_task_scratch. The app must print the line below, or the
+# option was not on.
+PER_TASK_SCRATCH_TAG = 'per_task_scratch'
+PER_TASK_SCRATCH_RE = re.compile(r'^PER_TASK_SCRATCH: on')
+
 CSV_FIELDS = ('idf_version', 'target', 'kernel', 'passed', 'failed', 'skipped',
               'source')
 
@@ -126,6 +133,8 @@ class Run:
         self.dual_core_active = False
         self.needs_rev_lt_v3 = REV_LT_V3_TAG in idf_version
         self.rev_lt_v3_seen = False
+        self.needs_per_task_scratch = PER_TASK_SCRATCH_TAG in idf_version
+        self.per_task_scratch_seen = False
         self.failed = 0
         self.skipped = 0
         self.result = None
@@ -155,7 +164,8 @@ class Run:
     def ok(self):
         return (self.result == 'PASS' and self.failed == 0 and self.passed > 0
                 and not self.empty_suites and not self.missing_suites
-                and (self.rev_lt_v3_seen or not self.needs_rev_lt_v3))
+                and (self.rev_lt_v3_seen or not self.needs_rev_lt_v3)
+                and (self.per_task_scratch_seen or not self.needs_per_task_scratch))
 
 
 def find_images(bins_dir):
@@ -211,6 +221,9 @@ def parse_line(run, line):
         return False
     if REV_LT_V3_RE.match(line):
         run.rev_lt_v3_seen = True
+        return False
+    if PER_TASK_SCRATCH_RE.match(line):
+        run.per_task_scratch_seen = True
         return False
 
     match = TEST_RE.match(line)
@@ -292,6 +305,9 @@ def run_one(emu, run, timeout):
         run.reason = 'suite(s) never ran: %s' % ', '.join(run.missing_suites)
     elif run.result == 'PASS' and run.needs_rev_lt_v3 and not run.rev_lt_v3_seen:
         run.reason = 'image was built without ESP_NN_TEST_REV_LT_V3_PATHS'
+    elif (run.result == 'PASS' and run.needs_per_task_scratch
+          and not run.per_task_scratch_seen):
+        run.reason = 'image was built without CONFIG_NN_PER_TASK_SCRATCH'
 
 
 def write_reports(runs, out_dir):

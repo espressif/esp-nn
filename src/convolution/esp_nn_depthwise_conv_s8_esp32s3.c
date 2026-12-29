@@ -5,15 +5,16 @@
  */
 
 #include <stdio.h>
+#include "esp_nn_scratch_ptr.h"
 #include <esp_nn_defs.h>
 
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
 #include <esp_nn_multicore.h>
 
-static int16_t *scratch_buffer = NULL;
-static uint8_t *preferred_scratch_buffer = NULL;
-static size_t preferred_scratch_size = 0;
+ESP_NN_SCRATCH_PTR(int16_t *, scratch_buffer);
+ESP_NN_SCRATCH_PTR(uint8_t *, preferred_scratch_buffer);
+ESP_NN_SCRATCH_PTR(size_t, preferred_scratch_size);
 
 extern void esp_nn_depthwise_conv_s16_mult8_3x3_esp32s3(const int16_t *input_data,
                                                         const uint16_t input_wd,
@@ -600,14 +601,14 @@ static void dw_s16m8_3x3_run_split(const int16_t *input_data16,
 
 void esp_nn_set_depthwise_conv_scratch_buf_esp32s3(void *buf)
 {
-    scratch_buffer = (int16_t *) buf;
+    ESP_NN_SCRATCH_SET(scratch_buffer, (int16_t *) buf);
 }
 
 void esp_nn_set_depthwise_conv_preferred_scratch_buf_esp32s3(void *buf,
                                                              size_t size)
 {
-    preferred_scratch_buffer = (uint8_t *)buf;
-    preferred_scratch_size = size;
+    ESP_NN_SCRATCH_SET(preferred_scratch_buffer, (uint8_t *)buf);
+    ESP_NN_SCRATCH_SET(preferred_scratch_size, size);
 }
 
 /**
@@ -659,7 +660,7 @@ static void esp_nn_depthwise_conv_s8_mult1_kx1(const int8_t *input,
      * sum(q*w) + off*sum(w), because ee.vmulas.s8.qacc has no offset operand.
      * A padded tap must then hold -offset so its share of off*sum(w) cancels,
      * which is what the edge buffer below is filled with. */
-    int32_t *bias_adj = (int32_t *)((((uintptr_t)scratch_buffer) + 15) & ~(uintptr_t)15);
+    int32_t *bias_adj = (int32_t *)((((uintptr_t)ESP_NN_SCRATCH_GET(scratch_buffer)) + 15) & ~(uintptr_t)15);
     int8_t *edge = (int8_t *)(bias_adj + channels);
     int8_t *filt_aligned = edge + filter_ht * channels;
     for (int ch = 0; ch < channels; ch++) {
@@ -759,17 +760,17 @@ void esp_nn_depthwise_conv_s8_esp32s3(const data_dims_t *input_dims,
     const bool in_aligned = (((uintptr_t)input_data) & 15) == 0;
     const bool out_aligned = (((uintptr_t)out_data) & 7) == 0;
 
-    if (scratch_buffer == NULL) {
+    if (ESP_NN_SCRATCH_GET(scratch_buffer) == NULL) {
         printf("esp_nn_depthwise_conv error! scratch_buffer not set!\n");
         return;
     }
     int required_scratch = esp_nn_depthwise_conv_scratch_size_esp32s3_impl(
             input_dims, filter_dims, output_dims, conv_params);
-    int16_t *active_scratch = scratch_buffer;
-    if (preferred_scratch_buffer != NULL &&
-            (((uintptr_t)preferred_scratch_buffer & 15) == 0) &&
-            required_scratch <= preferred_scratch_size) {
-        active_scratch = (int16_t *)preferred_scratch_buffer;
+    int16_t *active_scratch = ESP_NN_SCRATCH_GET(scratch_buffer);
+    if (ESP_NN_SCRATCH_GET(preferred_scratch_buffer) != NULL &&
+            (((uintptr_t)ESP_NN_SCRATCH_GET(preferred_scratch_buffer) & 15) == 0) &&
+            required_scratch <= ESP_NN_SCRATCH_GET(preferred_scratch_size)) {
+        active_scratch = (int16_t *)ESP_NN_SCRATCH_GET(preferred_scratch_buffer);
     }
     int filter_size = filter_wd * filter_ht * channels * ch_mult;
     int align_len = 16 - (filter_size & 15);
@@ -855,8 +856,8 @@ void esp_nn_depthwise_conv_s8_esp32s3(const data_dims_t *input_dims,
                      * own half of the output rows with its own tile. */
                     int padded_wd = padded_wd_full;
                     int row_bytes = padded_wd * channels;
-                    int avail = (active_scratch == (int16_t *)preferred_scratch_buffer)
-                                ? (int)preferred_scratch_size : required_scratch;
+                    int avail = (active_scratch == (int16_t *)ESP_NN_SCRATCH_GET(preferred_scratch_buffer))
+                                ? (int)ESP_NN_SCRATCH_GET(preferred_scratch_size) : required_scratch;
                     dw3x3_strip_job_t job = {
                         .input_data = input_data, .input_wd = input_wd,
                         .input_ht = input_ht, .channels = channels,
