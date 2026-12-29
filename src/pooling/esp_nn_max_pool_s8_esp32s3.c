@@ -27,10 +27,24 @@
 #include <stdint.h>
 #include <string.h>
 #include <esp_nn_ansi_headers.h>
+#if defined(ESP_PLATFORM)
 #include <esp_memory_utils.h>
+#endif
 #include <sdkconfig.h>
 #include <common_functions.h>
 #include "esp_nn_max_pool_s8_esp32s3.h"
+
+/* Selects the faster path only, the results are the same. Outside ESP-IDF
+ * the location is not known: the buffer counts as external. */
+static inline bool max_pool_in_ext_ram(const void *p)
+{
+#if defined(ESP_PLATFORM)
+    return esp_ptr_external_ram(p);
+#else
+    (void) p;
+    return true;
+#endif
+}
 
 typedef struct {
     int32_t n32;        /* 32-lane chunks per pixel */
@@ -81,7 +95,7 @@ static inline bool sliding_prefer_master(unsigned filter, unsigned channels, uin
                                          uint64_t bytes, const int8_t *input,
                                          const int8_t *output, bool full_range)
 {
-    const bool ext = esp_ptr_external_ram(input);
+    const bool ext = max_pool_in_ext_ram(input);
 #if defined(CONFIG_ESP32S3_DATA_CACHE_SIZE) && CONFIG_ESP32S3_DATA_CACHE_SIZE < 0x10000
     /* Large PSRAM outputs can penalize channel-group traversal. The
      * full-range leaf keeps reuse with PSRAM input or fewer channels. */
@@ -91,7 +105,7 @@ static inline bool sliding_prefer_master(unsigned filter, unsigned channels, uin
     /* Wide 5x5 windows can thrash the smaller cache with both tensors in PSRAM. */
     prefer_pixel |= filter == 5 && row_bytes >= 4608 && ext;
 #endif
-    if (prefer_pixel && esp_ptr_external_ram(output)) {
+    if (prefer_pixel && max_pool_in_ext_ram(output)) {
         return true;
     }
 #endif
@@ -221,7 +235,7 @@ void esp_nn_max_pool_s8_esp32s3(const int8_t *input,
      * the column's lines again, so there only rows without border columns
      * share.
      */
-    const bool bands = (ox_lo == 0 && ox_hi == output_wd) || !esp_ptr_external_ram(input);
+    const bool bands = (ox_lo == 0 && ox_hi == output_wd) || !max_pool_in_ext_ram(input);
     int rows;
     for (int oy = 0; oy < output_ht; oy += rows) {
         const int y0 = oy * stride_ht - pad_ht;

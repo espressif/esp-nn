@@ -57,7 +57,9 @@
 #include <stdio.h>
 #include "../common/esp_nn_filter_sum_esp32s3.h"
 #include "esp_nn_conv_1x1_panel_esp32s3.h"
+#if defined(ESP_PLATFORM)
 #include "esp_memory_utils.h"
+#endif
 #include <esp_nn_multicore.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -68,6 +70,18 @@
 #include <common_functions.h>
 
 #include "esp_nn_conv_dispatch_esp32s3.h"
+
+/* Selects the faster path only, the results are the same. Outside ESP-IDF
+ * the location is not known: the filter counts as behind the cache. */
+static inline bool conv_in_internal_ram(const void *p)
+{
+#if defined(ESP_PLATFORM)
+    return esp_ptr_internal(p);
+#else
+    (void) p;
+    return false;
+#endif
+}
 
 /* 3x3 optimized path: im2col per pixel, iterate OC with input in cache */
 extern void esp_nn_conv_s8_3x3_opt(const int8_t *input,
@@ -348,7 +362,7 @@ void esp_nn_conv_s8_mult8_1x1_oc_panel_ex(
         one_panel_bytes += 16 + 8 * one_panel;  /* output staging */
     }
     int oc_tile = one_panel;
-    if (!esp_ptr_internal(filter_data) || one_panel_bytes > work_bytes) {
+    if (!conv_in_internal_ram(filter_data) || one_panel_bytes > work_bytes) {
         oc_tile = esp_nn_conv_1x1_panel_tile(in_channels, out_channels);
     }
 

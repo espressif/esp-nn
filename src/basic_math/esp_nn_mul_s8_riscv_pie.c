@@ -6,7 +6,9 @@
 
 #include <stdint.h>
 #include <common_functions.h>
+#if defined(ESP_PLATFORM)
 #include "soc/soc.h"
+#endif
 #include "esp_nn_ansi_headers.h"
 #include "esp_nn_riscv_pie.h"
 
