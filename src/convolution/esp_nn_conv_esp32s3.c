@@ -869,6 +869,17 @@ void esp_nn_set_conv_preferred_scratch_buf_esp32s3(void *buf, size_t size)
     ESP_NN_SCRATCH_SET(preferred_scratch_size, size);
 }
 
+/* Call it on the buffer that the path uses: the preferred scratch can stand in
+ * for an ordinary scratch that was not set. */
+static bool conv_scratch_is_set(const void *scratch)
+{
+    if (scratch == NULL) {
+        ESP_NN_LOG_ERROR("esp_nn_conv error! scratch_buffer not set!\n");
+        return false;
+    }
+    return true;
+}
+
 void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                             const int8_t *input,
                             const data_dims_t *filter_dims,
@@ -956,6 +967,9 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                         (size_t)esp_nn_conv_1x1_panel_scratch_size(channels, out_channels) <= ESP_NN_SCRATCH_GET(preferred_scratch_size)) {
                     panel_scratch = ESP_NN_SCRATCH_GET(preferred_scratch_buffer);
                 }
+                if (!conv_scratch_is_set(panel_scratch)) {
+                    return;
+                }
                 /* Filter exceeds the L1 panel budget: the OC-panel driver keeps
                  * each panel of filter rows hot across all position batches. */
                 /* Cores split the output channels; outputs are disjoint,
@@ -1008,6 +1022,9 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                     required <= ESP_NN_SCRATCH_GET(preferred_scratch_size)) {
                 pointwise_scratch = ESP_NN_SCRATCH_GET(preferred_scratch_buffer);
             }
+            if (!conv_scratch_is_set(pointwise_scratch)) {
+                return;
+            }
 #if ESP_NN_DUAL_CORE_SUPPORTED
             /* Two cores split the positions, at a multiple of 8. Over 96
              * channels the ACCX kernel needs 32 positions per call. */
@@ -1051,6 +1068,9 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                     pointwise_scratch, 0);
         } else {
             /* Fallback: handles any alignment + any channel count */
+            if (!conv_scratch_is_set(ESP_NN_SCRATCH_GET(scratch_buffer))) {
+                return;
+            }
             esp_nn_conv_s8_1x1(input, input_wd, input_ht, channels, input_offset,
                                filter_data, bias, out_data, out_channels, out_offset,
                                out_shift, out_mult, activation_min, activation_max,
@@ -1059,8 +1079,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
         return;
     }
 
-    if (ESP_NN_SCRATCH_GET(scratch_buffer) == NULL) {
-        ESP_NN_LOG_ERROR("esp_nn_conv error! scratch_buffer not set!\n");
+    if (!conv_scratch_is_set(ESP_NN_SCRATCH_GET(scratch_buffer))) {
         return;
     }
 
