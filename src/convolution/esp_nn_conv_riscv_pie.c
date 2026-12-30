@@ -48,8 +48,8 @@
 
 #include <stddef.h>
 #include "esp_nn_scratch_ptr.h"
-#include <stdio.h>
 #include <esp_nn_defs.h>
+#include <esp_nn_log.h>
 #include <esp_nn_ansi_headers.h>
 #include "esp_nn_generic_opt.h"
 
@@ -1824,7 +1824,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
     ESP_NN_PIE_ENABLE();
 
     if (ESP_NN_SCRATCH_GET(scratch_buffer) == NULL) {
-        printf("esp_nn_conv error! scratch_buffer not set!\n");
+        ESP_NN_LOG_ERROR("esp_nn_conv error! scratch_buffer not set!\n");
         return;
     }
 

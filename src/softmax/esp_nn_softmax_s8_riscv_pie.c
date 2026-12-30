@@ -8,7 +8,6 @@
 #include "esp_nn_scratch_ptr.h"
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
-#include <stdio.h>
 #include <limits.h>
 
 ESP_NN_SCRATCH_PTR(int32_t *, p4_scratch_buf);
