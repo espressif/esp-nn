@@ -20,6 +20,7 @@
  */
 
 #include <stdint.h>
+#include "esp_nn_scratch_ptr.h"
 #include <string.h>
 #include <esp_nn_defs.h>
 #include <esp_nn_ansi_headers.h>
@@ -29,11 +30,11 @@
 #include "esp_nn_conv_dispatch_esp32.h"
 #include "esp_nn_mac16_esp32.h"
 
-static int16_t *scratch_buf_esp32;
+ESP_NN_SCRATCH_PTR(int16_t *, scratch_buf_esp32);
 
 void esp_nn_set_conv_scratch_buf_esp32(const void *buf)
 {
-    scratch_buf_esp32 = (int16_t *) (((uintptr_t) buf + 3) & ~3);
+    ESP_NN_SCRATCH_SET(scratch_buf_esp32, (int16_t *) (((uintptr_t) buf + 3) & ~3));
 }
 
 /* Scratch layout (esp_nn_conv_scratch_size_esp32_impl): the s16 input band,
@@ -108,7 +109,7 @@ void conv_s8_mac16(const data_dims_t *input_dims,
         input_offset == 128 && ((uintptr_t) input_data & 3) == 0 ? esp_nn_widen_u8_esp32 :
         esp_nn_widen_perm_esp32;
 
-    int16_t *in_s16 = scratch_buf_esp32;
+    int16_t *in_s16 = ESP_NN_SCRATCH_GET(scratch_buf_esp32);
     /*
      * filter row: one zero sample in front, see the asm. The lanes path
      * starts the row on that sample and stores 4 samples after it instead.
@@ -254,8 +255,8 @@ void esp_nn_conv_s8_esp32(const data_dims_t *input_dims,
                           const quant_data_t *quant_data)
 {
     if (conv_esp32_supported(input_dims, filter_dims, output_dims, conv_params) &&
-            scratch_buf_esp32 &&
-            esp32_mac16_data_ok(input_data, filter_data, out_data, scratch_buf_esp32) &&
+            ESP_NN_SCRATCH_GET(scratch_buf_esp32) &&
+            esp32_mac16_data_ok(input_data, filter_data, out_data, ESP_NN_SCRATCH_GET(scratch_buf_esp32)) &&
             esp32_mac16_quant_ok(bias, quant_data->mult, quant_data->shift)) {
         conv_s8_mac16(input_dims, input_data, filter_dims, filter_data, bias,
                       output_dims, out_data, conv_params, quant_data);

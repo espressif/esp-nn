@@ -5,16 +5,16 @@
  */
 
 #include "softmax_common.h"
+#include "esp_nn_scratch_ptr.h"
 #include <common_functions.h>
 #include <esp_nn_ansi_headers.h>
-#include <stdio.h>
 #include <limits.h>
 
-static int32_t *p4_scratch_buf = NULL;
+ESP_NN_SCRATCH_PTR(int32_t *, p4_scratch_buf);
 
 void esp_nn_set_softmax_scratch_buf_riscv_pie(void *buffer)
 {
-    p4_scratch_buf = (int32_t *) buffer;
+    ESP_NN_SCRATCH_SET(p4_scratch_buf, (int32_t *) buffer);
 }
 
 /* Max of the groups * 16 int8 values at ptr, groups >= 1. */
@@ -59,7 +59,8 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
 {
     ESP_NN_PIE_ENABLE();
 
-    if (p4_scratch_buf == NULL) {
+    int32_t *const scratch = ESP_NN_SCRATCH_GET(p4_scratch_buf);
+    if (scratch == NULL) {
         /* No scratch: compute via the reference path instead of silently
          * writing nothing. */
         esp_nn_softmax_s8_ansi(input_data, height, width, mult, shift,
@@ -80,8 +81,8 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
      * evaluate them once (identical arithmetic to the per-element path,
      * bit-exact by construction) and index by max - in. exp_sum_lut holds
      * the accumulation-scaled value used for sum_of_exps. */
-    int32_t *exp_lut = p4_scratch_buf;
-    int32_t *exp_sum_lut = p4_scratch_buf + 256;
+    int32_t *exp_lut = scratch;
+    int32_t *exp_sum_lut = scratch + 256;
     for (int32_t d = 0; d < 256; d++) {
         const int32_t diff = -d;
         if (diff >= diff_min) {
@@ -129,9 +130,19 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
         }
 
         /* Phase 2: Sum the (precomputed) exp values */
-        int32_t sum_of_exps = 0;
-        for (col = 0; col < width; col++) {
-            sum_of_exps += exp_sum_lut[max_in_row - in_ptr[col]];
+        int32_t sum_of_exps;
+        if (width <= SOFTMAX_INT32_SUM_MAX_WIDTH) {
+            int32_t sum = 0;
+            for (col = 0; col < width; col++) {
+                sum += exp_sum_lut[max_in_row - in_ptr[col]];
+            }
+            sum_of_exps = sum;
+        } else {
+            int64_t sum = 0; /* 4096 values at the maximum pass INT32_MAX */
+            for (col = 0; col < width; col++) {
+                sum += exp_sum_lut[max_in_row - in_ptr[col]];
+            }
+            sum_of_exps = esp_nn_softmax_clamp_sum(sum);
         }
 
         /* Phase 3: Normalize */
@@ -144,7 +155,7 @@ void esp_nn_softmax_s8_riscv_pie(const int8_t *input_data,
             if (input_diff >= diff_min) {
                 const int32_t exp_raw = exp_lut[-input_diff];
                 const int32_t shifted_output = SAT_HIGH_MUL(shifted_scale, exp_raw);
-                const int32_t result = DIV_POW2(shifted_output, bits_over_unit) - 128;
+                const int32_t result = SOFTMAX_DIV_POW2(shifted_output, bits_over_unit) - 128;
                 out_ptr[col] = (int8_t) esp_nn_saturate8(result);
             } else {
                 out_ptr[col] = -128;

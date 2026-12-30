@@ -1410,6 +1410,86 @@ void esp_nn_depthwise_conv_s8_test()
     run_dw_gate_cases();
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
+/*
+ * 1x1 convolutions without an ordinary scratch buffer. The kernel must return
+ * with the output unwritten, or use the preferred scratch when the path has
+ * one. The channel counts are not multiples of 16, because the ACCX kernel
+ * runs those without scratch.
+ */
+static void run_conv_no_scratch_cases(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t in_ch, out_ch;
+        bool uses_preferred;
+    } cases[] = {
+        {"batched", 8, 8, true},
+        {"OC-panel", 168, 152, true},   /* filter over 24 KB */
+        {"fallback", 12, 8, false},     /* channels not a multiple of 8 */
+    };
+    for (int i = 0; i < (int) (sizeof(cases) / sizeof(cases[0])); i++) {
+        const uint16_t in_ch = cases[i].in_ch, out_ch = cases[i].out_ch;
+        const data_dims_t in_dims = {.width = 4, .height = 4, .channels = in_ch, 1};
+        const data_dims_t out_dims = {.width = 4, .height = 4, .channels = out_ch, 1};
+        const data_dims_t f_dims = {.width = 1, .height = 1, .channels = in_ch, 1};
+        const conv_params_t prm = {.in_offset = 5, .out_offset = 3,
+                                   .stride = {1, 1}, .padding = {0, 0},
+                                   .dilation = {0, 0}, .activation = {-128, 127}};
+        const int in_size = 4 * 4 * in_ch, out_size = 4 * 4 * out_ch;
+        const int f_size = in_ch * out_ch;
+        const int scratch_size = esp_nn_get_conv_scratch_size(&in_dims, &f_dims, &out_dims, &prm);
+
+        int8_t *input = memalign(16, in_size);
+        int8_t *filter = memalign(16, f_size);
+        int8_t *out_c = memalign(16, out_size);
+        int8_t *out_opt = memalign(16, out_size);
+        int32_t *shift = malloc(out_ch * sizeof(int32_t));
+        int32_t *mult = malloc(out_ch * sizeof(int32_t));
+        void *preferred = memalign(16, scratch_size);
+        if (!input || !filter || !out_c || !out_opt || !shift || !mult || !preferred) {
+            TEST_SKIP("no scratch [%s] allocation failed\n", cases[i].name);
+            goto no_scratch_cleanup;
+        }
+        for (int j = 0; j < in_size; j++) {
+            input[j] = rand() % 256 - 128;
+        }
+        for (int j = 0; j < f_size; j++) {
+            filter[j] = rand() % 256 - 128;
+        }
+        for (int j = 0; j < out_ch; j++) {
+            shift[j] = -10;
+            mult[j] = 0x7fff0000 - j;
+        }
+        const quant_data_t q = {.shift = shift, .mult = mult};
+
+        /* out_c holds the expected output: first the fill, then the reference */
+        memset(out_c, 0x5a, out_size);
+        memset(out_opt, 0x5a, out_size);
+        esp_nn_set_conv_scratch_buf(NULL);
+        esp_nn_conv_s8(&in_dims, input, &f_dims, filter, NULL, &out_dims, out_opt, &prm, &q);
+        const bool unwritten = CHECK_EQUAL(out_c, out_opt, out_size);
+
+        if (cases[i].uses_preferred) {
+            esp_nn_conv_s8_ansi(&in_dims, input, &f_dims, filter, NULL, &out_dims, out_c,
+                                &prm, &q);
+        }
+        esp_nn_set_conv_preferred_scratch_buf_esp32s3(preferred, scratch_size);
+        esp_nn_conv_s8(&in_dims, input, &f_dims, filter, NULL, &out_dims, out_opt, &prm, &q);
+        esp_nn_set_conv_preferred_scratch_buf_esp32s3(NULL, 0);
+
+        if (unwritten && CHECK_EQUAL(out_c, out_opt, out_size)) {
+            TEST_PASS("no scratch [%s] passed\n", cases[i].name);
+        } else {
+            TEST_FAIL("no scratch [%s] failed\n", cases[i].name);
+        }
+no_scratch_cleanup:
+        free(input); free(filter); free(out_c); free(out_opt);
+        free(shift); free(mult); free(preferred);
+    }
+}
+#endif
+
 void esp_nn_conv_s8_test()
 {
     int32_t input_offset = 5; /* some number in [-128, 127] */
@@ -2701,4 +2781,7 @@ void esp_nn_conv_s8_test()
         esp_nn_set_conv_scratch_buf(NULL);
     }
     run_conv_gate_cases();
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
+    run_conv_no_scratch_cases();
+#endif
 }

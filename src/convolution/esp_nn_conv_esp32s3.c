@@ -54,10 +54,13 @@
  *        then use ACCX dot product on the full window. No wasted MACs.
  */
 
-#include <stdio.h>
+#include <esp_nn_log.h>
+#include "esp_nn_scratch_ptr.h"
 #include "../common/esp_nn_filter_sum_esp32s3.h"
 #include "esp_nn_conv_1x1_panel_esp32s3.h"
+#if defined(ESP_PLATFORM)
 #include "esp_memory_utils.h"
+#endif
 #include <esp_nn_multicore.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -68,6 +71,18 @@
 #include <common_functions.h>
 
 #include "esp_nn_conv_dispatch_esp32s3.h"
+
+/* Selects the faster path only, the results are the same. Outside ESP-IDF
+ * the location is not known: the filter counts as behind the cache. */
+static inline bool conv_in_internal_ram(const void *p)
+{
+#if defined(ESP_PLATFORM)
+    return esp_ptr_internal(p);
+#else
+    (void) p;
+    return false;
+#endif
+}
 
 /* 3x3 optimized path: im2col per pixel, iterate OC with input in cache */
 extern void esp_nn_conv_s8_3x3_opt(const int8_t *input,
@@ -115,7 +130,10 @@ extern void esp_nn_conv_s8_1x1(const int8_t *input,
 /* Debug heap checks - opt-in: a full heap walk per conv call is far too
  * expensive (and too fragile) to ship enabled. */
 #ifdef ESP_NN_DEBUG_HEAP_CHECK
+#include <stdio.h>
 #include "esp_heap_caps.h"
+/* printf, not ESP_NN_LOG_ERROR: an empty macro would drop the only result of
+ * the walk. */
 #define CONV_HEAP_CHECK(tag) do { \
     if (!heap_caps_check_integrity_all(false)) { \
         printf("CONV HEAP CORRUPT: %s\n", tag); \
@@ -125,9 +143,10 @@ extern void esp_nn_conv_s8_1x1(const int8_t *input,
 #define CONV_HEAP_CHECK(tag)
 #endif
 
-static int16_t *scratch_buffer = NULL;
-static uint8_t *preferred_scratch_buffer = NULL;
-static size_t preferred_scratch_size = 0;
+ESP_NN_SCRATCH_PTR(int16_t *, scratch_buffer);
+ESP_NN_SCRATCH_BORROW_DECL(scratch_buffer);
+ESP_NN_SCRATCH_PTR(uint8_t *, preferred_scratch_buffer);
+ESP_NN_SCRATCH_PTR(size_t, preferred_scratch_size);
 
 extern void esp_nn_conv_s8_mult8_1x1_esp32s3(
                 const int8_t *input_data,
@@ -348,7 +367,7 @@ void esp_nn_conv_s8_mult8_1x1_oc_panel_ex(
         one_panel_bytes += 16 + 8 * one_panel;  /* output staging */
     }
     int oc_tile = one_panel;
-    if (!esp_ptr_internal(filter_data) || one_panel_bytes > work_bytes) {
+    if (!conv_in_internal_ram(filter_data) || one_panel_bytes > work_bytes) {
         oc_tile = esp_nn_conv_1x1_panel_tile(in_channels, out_channels);
     }
 
@@ -832,26 +851,36 @@ static inline __attribute__ ((always_inline)) void esp_nn_conv_s8_im2col_s3(
 
 void esp_nn_set_conv_scratch_buf_esp32s3(void *buf)
 {
-    scratch_buffer = (int16_t *) buf;
+    ESP_NN_SCRATCH_SET(scratch_buffer, (int16_t *) buf);
 }
 
 /* The preferred buffer stays set. The 1x1 kernel stages its panels there
  * when it fits, so a fully connected buffer in PSRAM does not slow it. */
 void esp_nn_conv_scratch_borrow_esp32s3(void *buf, void **scratch)
 {
-    *scratch = scratch_buffer;
-    scratch_buffer = (int16_t *) buf;
+    ESP_NN_SCRATCH_BORROW(scratch_buffer, (int16_t *) buf, scratch);
 }
 
 void esp_nn_conv_scratch_restore_esp32s3(void *scratch)
 {
-    scratch_buffer = (int16_t *) scratch;
+    ESP_NN_SCRATCH_RESTORE(scratch_buffer, (int16_t *) scratch);
 }
 
 void esp_nn_set_conv_preferred_scratch_buf_esp32s3(void *buf, size_t size)
 {
-    preferred_scratch_buffer = (uint8_t *)buf;
-    preferred_scratch_size = size;
+    ESP_NN_SCRATCH_SET(preferred_scratch_buffer, (uint8_t *)buf);
+    ESP_NN_SCRATCH_SET(preferred_scratch_size, size);
+}
+
+/* Call it on the buffer that the path uses: the preferred scratch can stand in
+ * for an ordinary scratch that was not set. */
+static bool conv_scratch_is_set(const void *scratch)
+{
+    if (scratch == NULL) {
+        ESP_NN_LOG_ERROR("esp_nn_conv error! scratch_buffer not set!\n");
+        return false;
+    }
+    return true;
 }
 
 void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
@@ -910,7 +939,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
             if (esp_nn_conv_s8_grouped_repack(
                     esp_nn_conv_s8_esp32s3, input_dims, input,
                     filter_dims, filter_data, bias, output_dims, out_data,
-                    conv_params, quant_data, scratch_buffer, total, inner)) {
+                    conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer), total, inner)) {
                 return;
             }
         }
@@ -935,11 +964,14 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                  * preferred (internal) scratch when it fits, like the batched
                  * path below; otherwise a PSRAM arena would host the very
                  * buffers the L1-resident scheme depends on. */
-                void *panel_scratch = scratch_buffer;
-                if (preferred_scratch_buffer != NULL &&
-                        (((uintptr_t)preferred_scratch_buffer & 15) == 0) &&
-                        (size_t)esp_nn_conv_1x1_panel_scratch_size(channels, out_channels) <= preferred_scratch_size) {
-                    panel_scratch = preferred_scratch_buffer;
+                void *panel_scratch = ESP_NN_SCRATCH_GET(scratch_buffer);
+                if (ESP_NN_SCRATCH_GET(preferred_scratch_buffer) != NULL &&
+                        (((uintptr_t)ESP_NN_SCRATCH_GET(preferred_scratch_buffer) & 15) == 0) &&
+                        (size_t)esp_nn_conv_1x1_panel_scratch_size(channels, out_channels) <= ESP_NN_SCRATCH_GET(preferred_scratch_size)) {
+                    panel_scratch = ESP_NN_SCRATCH_GET(preferred_scratch_buffer);
+                }
+                if (!conv_scratch_is_set(panel_scratch)) {
+                    return;
                 }
                 /* Filter exceeds the L1 panel budget: the OC-panel driver keeps
                  * each panel of filter rows hot across all position batches. */
@@ -986,12 +1018,15 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                         activation_min, activation_max, panel_scratch);
                 return;
             }
-            void *pointwise_scratch = scratch_buffer;
+            void *pointwise_scratch = ESP_NN_SCRATCH_GET(scratch_buffer);
             int required = esp_nn_conv_1x1_batched_work_bytes(channels, out_channels) + 16;
-            if (preferred_scratch_buffer != NULL &&
-                    (((uintptr_t)preferred_scratch_buffer & 15) == 0) &&
-                    required <= preferred_scratch_size) {
-                pointwise_scratch = preferred_scratch_buffer;
+            if (ESP_NN_SCRATCH_GET(preferred_scratch_buffer) != NULL &&
+                    (((uintptr_t)ESP_NN_SCRATCH_GET(preferred_scratch_buffer) & 15) == 0) &&
+                    required <= ESP_NN_SCRATCH_GET(preferred_scratch_size)) {
+                pointwise_scratch = ESP_NN_SCRATCH_GET(preferred_scratch_buffer);
+            }
+            if (!conv_scratch_is_set(pointwise_scratch)) {
+                return;
             }
 #if ESP_NN_DUAL_CORE_SUPPORTED
             /* Two cores split the positions, at a multiple of 8. Over 96
@@ -1036,16 +1071,18 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                     pointwise_scratch, 0);
         } else {
             /* Fallback: handles any alignment + any channel count */
+            if (!conv_scratch_is_set(ESP_NN_SCRATCH_GET(scratch_buffer))) {
+                return;
+            }
             esp_nn_conv_s8_1x1(input, input_wd, input_ht, channels, input_offset,
                                filter_data, bias, out_data, out_channels, out_offset,
                                out_shift, out_mult, activation_min, activation_max,
-                               scratch_buffer);
+                               ESP_NN_SCRATCH_GET(scratch_buffer));
         }
         return;
     }
 
-    if (scratch_buffer == NULL) {
-        printf("esp_nn_conv error! scratch_buffer not set!\n");
+    if (!conv_scratch_is_set(ESP_NN_SCRATCH_GET(scratch_buffer))) {
         return;
     }
 
@@ -1062,7 +1099,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
                                     filter_data, bias, out_data,
                                     out_wd, out_ht, out_channels, out_offset,
                                     out_shift, out_mult, activation_min, activation_max,
-                                    (void *)scratch_buffer);
+                                    (void *)ESP_NN_SCRATCH_GET(scratch_buffer));
             return;
         }
 
@@ -1073,7 +1110,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
         if (filter_row_size < 16 && window_len >= 16) {
             esp_nn_conv_s8_im2col_s3(input_dims, input, filter_dims, filter_data,
                                       bias, output_dims, out_data, conv_params,
-                                      quant_data, scratch_buffer);
+                                      quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
             return;
         }
 
@@ -1084,7 +1121,7 @@ void esp_nn_conv_s8_esp32s3(const data_dims_t *input_dims,
         /* The asm reads the filter copy and the padded input with
          * ee.vld.128, which drops the low 4 address bits. Align the copies
          * to 16. The getter reserves 16 bytes for this. */
-        int8_t *scratch_data = (int8_t *)(((uintptr_t) scratch_buffer + 15) & ~(uintptr_t) 15);
+        int8_t *scratch_data = (int8_t *)(((uintptr_t) ESP_NN_SCRATCH_GET(scratch_buffer) + 15) & ~(uintptr_t) 15);
         int new_input_wd = input_wd, new_input_ht = input_ht;
         if (filter_alignment_padding != 16) {
             // pad filter_data

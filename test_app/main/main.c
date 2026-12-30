@@ -107,6 +107,10 @@ void app_main()
     esp_nn_dual_core_enable();
     printf("DUAL_CORE: %s\n", esp_nn_dual_core_active() ? "active" : "inactive");
 #endif
+#ifdef CONFIG_NN_PER_TASK_SCRATCH
+    /* Built with sdkconfig.ci.per_task_scratch: the emulator job checks this. */
+    printf("PER_TASK_SCRATCH: on\n");
+#endif
 #ifdef ESP_NN_HWLOOP_MAX_COUNT
     /* Built with ESP_NN_TEST_REV_LT_V3_PATHS: the emulator job checks this. */
     printf("REV_LT_V3_PATHS: hwloop_max=%d vldbc_ip_broken=%d\n",
@@ -115,6 +119,7 @@ void app_main()
     /* s8 tests */
     ESP_LOGI(TAG, "Running s8 tests...");
     RUN_TEST(esp_nn_add_elementwise_s8_test, "add_s8");
+    RUN_TEST(esp_nn_add_s8_sweep_test, "add_sweep_s8");
     RUN_TEST(esp_nn_mul_elementwise_s8_test, "mul_s8");
     RUN_TEST(esp_nn_mul_broadcast_channel_s8_test, "mul_broadcast_ch_s8");
     RUN_TEST(esp_nn_mul_s8_sweep_test, "mul_sweep_s8");
@@ -135,6 +140,7 @@ void app_main()
     RUN_TEST(esp_nn_softmax_s8_test, "softmax_s8");
     RUN_TEST(esp_nn_hard_swish_s8_test, "hard_swish_s8");
     RUN_TEST(esp_nn_mean_nhwc_s8_test, "mean_nhwc_s8");
+    RUN_TEST(esp_nn_per_task_scratch_test, "per_task_scratch");
     /* Last: it disables and re-enables the worker. */
     RUN_TEST(esp_nn_dual_core_test, "dual_core");
     ESP_LOGI(TAG, "s8 tests done!\n");

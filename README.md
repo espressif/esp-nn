@@ -27,7 +27,7 @@ Speedup of the optimized s8 kernels over the portable ANSI C ones (cycles, ANSI 
 | Convolution 1x1 | input 8x8, filter 16x1x1x16 | 17.86 | 19.41 | 20.31 |
 | Depthwise conv 3x3 | input 18x18, filter 1x3x3x16 | 13.18 | 29.56 | 29.39 |
 | Depthwise conv 5x5 | input 12x12, filter 8x5x5x4 | 4.91 | 1.81 | 1.79 |
-| Fully connected | length 271, 3 outputs | 5.32 | 5.01 | 5.11 |
+| Fully connected | length 271, 3 outputs | 10.97 | 5.01 | 5.11 |
 | Elementwise add | 1615 elements, TFLite parameters | 4.63 | 7.52 | 7.56 |
 | Elementwise multiply | 1615 elements | 17.39 | 7.73 | 7.86 |
 | Channel broadcast multiply | 49 positions x 576 channels | 14.08 | 7.74 | 7.97 |
@@ -54,15 +54,15 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 10980ms        | 388ms       | 253ms                  |
-    | ESP32-S3 | 240MHz   | 26679ms        | 729ms       | 690ms                  |
+    | ESP32-P4 | 400MHz   | 10898ms        | 155ms       | 132ms                  |
+    | ESP32-S3 | 240MHz   | 26620ms        | 329ms       | 260ms                  |
 
   * **YOLO11n** (INT8 quantized, 192x192x3, 80 classes, object detection)
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 52240ms        | 620ms       | 417ms                  |
-    | ESP32-S3 | 240MHz   | 130753ms       | 1253ms      | 1053ms                 |
+    | ESP32-P4 | 400MHz   | 51180ms        | 318ms       | 254ms                  |
+    | ESP32-S3 | 240MHz   | 130655ms       | 722ms       | 568ms                  |
 
 > **Note**:
   - The above is time taken for execution of the `invoke()` call
@@ -90,6 +90,27 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 
   * Default selection is for `Optimized versions`. For ESP32-S3, ESP32-P4 and ESP32-S31, assembly versions are automatically selected, whereas for other chips (viz., ESP32, ESP32-C3), generic optimisations are selected.
   * For debugging purposes, you may want to select `ANSI C` reference versions.
+
+### Error Messages
+
+* A few optimized kernels print an error message with `printf`, for example when a scratch buffer was not set.
+* The kernel then returns with the output unwritten. It returns `void`, so the message is the only sign of the error.
+* To build without `printf`, define `ESP_NN_LOG_ERROR` on the compiler command line as an empty macro: `-D'ESP_NN_LOG_ERROR(...)='`. A missing scratch buffer then fails silently.
+* In an ESP-IDF project, add it to the project `CMakeLists.txt`, after `include($ENV{IDF_PATH}/tools/cmake/project.cmake)` and before `project()`:
+  ```cmake
+  idf_build_set_property(COMPILE_OPTIONS "-DESP_NN_LOG_ERROR(...)=" APPEND)
+  ```
+* To call a logging function of your own, write a header that declares the function and defines the macro. Each message ends with a newline.
+  ```c
+  /* my_esp_nn_log.h */
+  #pragma once
+  void my_log_error(const char *format, ...);
+  #define ESP_NN_LOG_ERROR(...)   my_log_error(__VA_ARGS__)
+  ```
+  Then set `ESP_NN_LOG_HEADER` to this header: `-D'ESP_NN_LOG_HEADER="my_esp_nn_log.h"'`. Give the full path, or add its directory to the include path. In an ESP-IDF project, add this line at the same place as above:
+  ```cmake
+  idf_build_set_property(COMPILE_DEFINITIONS "ESP_NN_LOG_HEADER=\"${CMAKE_SOURCE_DIR}/my_esp_nn_log.h\"" APPEND)
+  ```
 
 ### ESP32-P4: PIE Kernels in Several Tasks
 

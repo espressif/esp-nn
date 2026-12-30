@@ -21,6 +21,7 @@ void esp_nn_add_elementwise_s8_test();
 void esp_nn_mul_elementwise_s8_test();
 void esp_nn_mul_broadcast_channel_s8_test();
 void esp_nn_mul_s8_sweep_test();
+void esp_nn_add_s8_sweep_test();
 
 void esp_nn_depthwise_conv_s8_test();
 void esp_nn_conv_s8_test();
@@ -45,6 +46,7 @@ void esp_nn_softmax_s8_test();
 void esp_nn_hard_swish_s8_test();
 void esp_nn_mean_nhwc_s8_test();
 void esp_nn_dual_core_test(void);
+void esp_nn_per_task_scratch_test(void);
 
 /* uint8_t ops tests */
 void esp_nn_add_elementwise_u8_test();

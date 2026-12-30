@@ -16,6 +16,7 @@
  */
 
 #include <stdint.h>
+#include "esp_nn_scratch_ptr.h"
 #include <stddef.h>
 
 /* Use ANSI C reference to build LUT. This guarantees a bit-exact match */
@@ -29,7 +30,7 @@ extern void esp_nn_hard_swish_s8_ansi(const int8_t *input,
                                        const int32_t output_mult_exp,
                                        const int16_t output_zero_point);
 
-static int8_t *hard_swish_scratch = NULL;
+ESP_NN_SCRATCH_PTR(int8_t *, hard_swish_scratch);
 
 int32_t esp_nn_get_hard_swish_scratch_size_esp32s3(void)
 {
@@ -38,7 +39,7 @@ int32_t esp_nn_get_hard_swish_scratch_size_esp32s3(void)
 
 void esp_nn_set_hard_swish_scratch_buf_esp32s3(void *buf)
 {
-    hard_swish_scratch = (int8_t *)buf;
+    ESP_NN_SCRATCH_SET(hard_swish_scratch, (int8_t *)buf);
 }
 
 void esp_nn_hard_swish_s8_esp32s3(const int8_t *input,
@@ -51,7 +52,8 @@ void esp_nn_hard_swish_s8_esp32s3(const int8_t *input,
                                    const int32_t output_mult_exp,
                                    const int16_t output_zero_point)
 {
-    if (!hard_swish_scratch) {
+    int8_t *const scratch = ESP_NN_SCRATCH_GET(hard_swish_scratch);
+    if (!scratch) {
         /* No scratch: fall through to ANSI */
         esp_nn_hard_swish_s8_ansi(input, output, size,
                                    input_zero_point, output_mult_fxp,
@@ -63,8 +65,8 @@ void esp_nn_hard_swish_s8_esp32s3(const int8_t *input,
     /* Build 256-byte LUT using ANSI reference (bit-exact).
      * lut[i] = hardswish((int8_t)i) for the given quant params.
      * Indexed by (uint8_t)input_val for direct lookup. */
-    int8_t *lut_input = hard_swish_scratch;
-    int8_t *lut = hard_swish_scratch + 256;
+    int8_t *lut_input = scratch;
+    int8_t *lut = scratch + 256;
 
     for (int i = 0; i < 256; i++) {
         lut_input[i] = (int8_t)i;
