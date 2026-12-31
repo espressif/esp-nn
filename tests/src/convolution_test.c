@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 125; itr++) {
+    for (int itr = 0; itr < 129; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2608,6 +2608,33 @@ void esp_nn_conv_s8_test()
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 125-126: P4/S31 3x3 on the im2col batch: the vector requant with
+         * channels outside it (dead channels, a long shift) */
+        case 125: // no pad, 12x12x32 to 10x10x48: 6 full batches and a tail of 4
+            in_wd = 12; in_ht = 12; in_channels = 32; out_channels = 48;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 126: // pad 1, 9x7x24 to 9x7x40: border batches, two marked tiles
+            in_wd = 9; in_ht = 7; in_channels = 24; out_channels = 40;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 127-128: activation limits outside int16, as INT32_MIN and
+         * INT32_MAX. P4/S31 must keep every channel off the vector requant,
+         * which clamps in int16 lanes. */
+        case 127: // 1x1, 6x6x32 to 40 outputs: two batches and a tail of 4
+            in_wd = 6; in_ht = 6; in_channels = 32; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            activation_min = INT32_MIN; activation_max = INT32_MAX;
+            break;
+        case 128: // 3x3 im2col batch, no pad, 12x12x32 to 10x10x48
+            in_wd = 12; in_ht = 12; in_channels = 32; out_channels = 48;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            activation_min = INT32_MIN; activation_max = INT32_MAX;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2777,6 +2804,16 @@ void esp_nn_conv_s8_test()
              * step, so the channel is not a constant. */
             bias[11] = 1 << 21;
             out_shift[11] = -22;
+        }
+
+        /* Cases 125-126: 3x3 channels outside the vector requant */
+        if (itr == 125) {
+            bias[5] = -1073741824; out_shift[5] = -23;
+            out_shift[44] = -22;
+        }
+        if (itr == 126) {
+            bias[0] = -1073741824; out_shift[0] = -23;
+            out_mult[39] = 0x7fffffff;
         }
 
         /* Case 16: override ALL data with exact YOLO Op[8] values */

@@ -120,29 +120,6 @@ void esp_nn_conv_requant_tile_vec(const int32_t *res, const int32_t *rnd,
     );
 }
 
-/*
- * Requantize the 16 QACC lanes (16 pixels of one output channel) into one
- * 16-byte tile row. Same formula as esp_nn_conv_requant_lanes_fast, with
- * prm = {2 * comb, 2 * mult, rnd} and e1 = 1 - shift.
- *
- * PIE has no 32-bit multiply, so only `lw, addx2, mulhsu, sw` stay scalar.
- * The sign fix, rounding, shift, clamp and the pack to bytes run on four
- * lanes per PIE instruction. The core issues one instruction per cycle:
- * about 100 instructions per row against about 170 for the scalar requant
- * with strided byte stores.
- *
- * `res` is a 16-byte aligned 64-byte buffer. `row` is 16-byte aligned.
- */
-static inline __attribute__((always_inline))
-void esp_nn_conv_requant_tile_row(int32_t *res, const int32_t *prm,
-                                  int32_t e1, int32_t act_min,
-                                  int32_t act_max, int8_t *row)
-{
-    ESP_NN_QACC_EXTRACT_S32(res);
-    TILE_RQ_SCALAR(res, res, prm[0], prm[1], 4);
-    esp_nn_conv_requant_tile_vec(res, prm + 2, e1, act_min, act_max, row);
-}
-
 /* Requant gate of esp_nn_conv_vrq_tile8 for one channel: mult splits
  * into int16 halves, the right shift rs = -shift is in [1, 20],
  * (1 + 2 * out_offset) << (rs - min(rs, 14)) fits int16, and
