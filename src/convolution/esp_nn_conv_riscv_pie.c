@@ -1084,19 +1084,15 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
 }
 
 /*
- * Small maps whose filter spans several output-channel panels. The batched
- * path below sweeps every panel once per 16-pixel batch, and the pixel tail
- * once more, so a filter larger than the L2 cache streams from memory once
- * per batch. Here every full batch is staged once (staging holds them all),
- * then each panel runs over all batches and the tail while its filter rows
- * are in cache: the filter is read once per layer. The arithmetic per
+ * 1x1 maps whose filter is larger than one output-channel panel (oc_tile,
+ * the 24 KB L1 budget). The batched path below reads every panel once per
+ * 16-pixel batch, and once more for the pixel tail. The caller takes this
+ * path when that makes two or more passes over the filter and the staging
+ * of all full batches fits the getter's filter_scratch. Every full batch
+ * is staged once, then each panel runs over all batches and the tail while
+ * it stays in L1: the filter is read once per layer. The arithmetic per
  * output is unchanged, so the result is bit-identical.
  */
-#ifdef CONFIG_CACHE_L2_CACHE_SIZE
-#define ESP_NN_PIE_L2_CACHE_BYTES CONFIG_CACHE_L2_CACHE_SIZE
-#else
-#define ESP_NN_PIE_L2_CACHE_BYTES (128 * 1024)
-#endif
 
 __attribute__((noinline))
 static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
@@ -1244,9 +1240,11 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
      * is unchanged: bit-identical results. */
     int32_t oc_tile = out_channels;
     if ((int32_t)out_channels * in_channels > 24 * 1024) {
-        oc_tile = (24 * 1024) / in_channels;
-        if (oc_tile < 4) {
-            oc_tile = 4;
+        /* Whole 8-channel tiles: a panel edge inside a tile would send
+         * its channels to the one-channel requant. */
+        oc_tile = ((24 * 1024) / in_channels) & ~7;
+        if (oc_tile < 8) {
+            oc_tile = 8;
         }
     }
 
@@ -1273,18 +1271,18 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                     filter_sum + out_channels, &mixed);
             int8_t *transposed = (int8_t *)(((uintptr_t)((int8_t *)scratch
                     + out_channels * 16 + 15)) & ~(uintptr_t)15);
-            /* A filter larger than the L2 cache streams from memory once
-             * per batch below, and once more for the pixel tail. With two
-             * or more such passes, and all the staging
-             * within the getter's filter_scratch (in_ch rounded to 8,
-             * times out_ch, plus the alignment margin), stage once and
-             * sweep each panel over all batches instead. Below the L2
-             * size the filter stays cached and the loop below is as fast. */
+            /* A filter larger than one panel (the L1 budget above) is
+             * read from L2 or memory once per batch below, and once more
+             * for the pixel tail. With two or more such passes, and all
+             * the staging within the getter's filter_scratch (in_ch
+             * rounded to 8, times out_ch, plus the alignment margin),
+             * stage once and sweep each panel over all batches instead:
+             * the panel stays in L1 across the batches. */
             const int32_t staging_end = (int32_t)(transposed - (int8_t *)scratch)
                     + batched * in_channels;
             const int32_t scratch_floor = ((in_channels + 7) & ~7) * out_channels + 32;
             const int32_t filter_passes = batched / 16 + (batched < total_pixels);
-            if (filter_bytes > ESP_NN_PIE_L2_CACHE_BYTES && filter_passes >= 2 &&
+            if (oc_tile < out_channels && filter_passes >= 2 &&
                     staging_end <= scratch_floor) {
                 conv_1x1_panel_major(input_data, filter_data, in_channels,
                                      out_channels, total_pixels, oc_tile,
@@ -1839,6 +1837,17 @@ static void im2col_stage_lanes16(const int8_t *const *bases, int32_t off,
         im2col_stage8x8(bases + 8, off, dst + 8);
     }
 }
+
+/* The L2 cache size, for the im2col filter panels below. ESP-IDF sets it
+ * on ESP32-P4 (128 KB by default). ESP32-S31 has an L2 cache, but ESP-IDF
+ * has no size option for it, so it takes the P4 default. That value is not
+ * measured on S31: a wrong one only changes the panel count, not the
+ * result. */
+#if defined(CONFIG_CACHE_L2_CACHE_SIZE)
+#define ESP_NN_PIE_L2_CACHE_BYTES CONFIG_CACHE_L2_CACHE_SIZE
+#else /* ESP32-S31 */
+#define ESP_NN_PIE_L2_CACHE_BYTES (128 * 1024)
+#endif
 
 /**
  * Im2col convolution: the whole filter window is one contiguous vector,

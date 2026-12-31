@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 123; itr++) {
+    for (int itr = 0; itr < 125; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2594,6 +2594,18 @@ void esp_nn_conv_s8_test()
         case 122: // in_ch 31: a 279-tap window, 17 groups
             in_wd = 7; in_ht = 6; in_channels = 31; out_channels = 24;
             filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 123-124: P4/S31 1x1 with a filter over one L1 panel (24 KB)
+         * and under the L2: each panel runs over all staged batches */
+        case 123: // 8x5, in_ch 200, 130 outputs (26 KB): 2 batches, a tail
+            in_wd = 8; in_ht = 5; in_channels = 200; out_channels = 130;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 124: // 6x6, in_ch 576, 52 outputs: panels of 40 channels
+            in_wd = 6; in_ht = 6; in_channels = 576; out_channels = 52;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
         default: // ch % 8 == 0
