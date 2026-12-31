@@ -19,6 +19,7 @@
 #include <esp_nn_esp32s3.h>
 
 #include "esp_nn_conv_dispatch_esp32s3.h"
+#include "../softmax/softmax_scratch.h"
 
 int esp_nn_get_conv_scratch_size_esp32s3(const data_dims_t *input_dims,
                                          const data_dims_t *filter_dims,
@@ -43,5 +44,5 @@ int32_t esp_nn_get_softmax_scratch_size_esp32s3(const int32_t width, const int32
     (void) width;
     (void) height;
     /* Two 256-entry per-layer LUTs (raw exp + accumulation-scaled exp). */
-    return 2 * 256 * 4 + 16;
+    return ESP_NN_SOFTMAX_SCRATCH_BYTES;
 }

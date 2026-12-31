@@ -21,4 +21,8 @@ endif()
 if(ESP_NN_TEST_EMPTY_LOG_ERROR)
     idf_build_set_property(COMPILE_OPTIONS "-DESP_NN_LOG_ERROR(...)=" APPEND)
 endif()
+# Softmax dual-core tests observe worker execution through this counter.
+# Production builds leave it undefined, so the kernels compile it out.
+idf_build_set_property(COMPILE_DEFINITIONS
+    "ESP_NN_TEST_SOFTMAX_WORKER_COUNTER=1" APPEND)
 project(test_app)

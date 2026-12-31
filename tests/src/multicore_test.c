@@ -142,8 +142,9 @@ void esp_nn_dual_core_test(void)
     }
     (void) task;
 
-    /* The worker's lowest free stack over the suites so far. disable()
-     * deletes the task, so read it first. */
+    /* The worker's lowest free stack since softmax_dual_core_s8 restarted
+     * it. That suite already printed the mark covering the earlier suites.
+     * disable() deletes the task, so read it first. */
 #ifdef CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE
     TaskHandle_t worker = xTaskGetHandle("esp_nn_worker");
     if (worker != NULL) {

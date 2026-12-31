@@ -138,10 +138,13 @@ void app_main()
     RUN_TEST(esp_nn_fully_connected_dual_core_s8_test, "fc_dual_core_s8");
     RUN_TEST(esp_nn_fully_connected_per_ch_s8_batch_dual_core_test, "fc_per_ch_s8_batch_dual_core");
     RUN_TEST(esp_nn_softmax_s8_test, "softmax_s8");
+    /* Saves WORKER_STACK, then restarts the worker for every case. */
+    RUN_TEST(esp_nn_softmax_dual_core_s8_test, "softmax_dual_core_s8");
     RUN_TEST(esp_nn_hard_swish_s8_test, "hard_swish_s8");
     RUN_TEST(esp_nn_mean_nhwc_s8_test, "mean_nhwc_s8");
     RUN_TEST(esp_nn_per_task_scratch_test, "per_task_scratch");
-    /* Last: it disables and re-enables the worker. */
+    /* Last: it disables and re-enables the worker. softmax_dual_core_s8
+     * already saved WORKER_STACK, because that suite restarts the worker. */
     RUN_TEST(esp_nn_dual_core_test, "dual_core");
     ESP_LOGI(TAG, "s8 tests done!\n");
 
