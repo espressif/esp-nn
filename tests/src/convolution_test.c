@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 129; itr++) {
+    for (int itr = 0; itr < 131; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2635,6 +2635,20 @@ void esp_nn_conv_s8_test()
             stride_wd = 1; stride_ht = 1;
             activation_min = INT32_MIN; activation_max = INT32_MAX;
             break;
+        /* 129-130: P4/S31 vector requant at the int16 limit of its rounding
+         * term: shifts -19 and -20 with out_offset -128 and 127 */
+        case 129: // 3x3 im2col batch, no pad, 10x10x32 to 8x8x16, out_offset -128
+            in_wd = 10; in_ht = 10; in_channels = 32; out_channels = 16;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            out_offset = -128; activation_min = -128; activation_max = 127;
+            break;
+        case 130: // 1x1, 8x8x64 to 24 outputs, out_offset 127
+            in_wd = 8; in_ht = 8; in_channels = 64; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            out_offset = 127; activation_min = -128; activation_max = 127;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2814,6 +2828,20 @@ void esp_nn_conv_s8_test()
         if (itr == 126) {
             bias[0] = -1073741824; out_shift[0] = -23;
             out_mult[39] = 0x7fffffff;
+        }
+
+        /* Cases 129-130: shifts -19 and -20 keep the rounding term
+         * (1 + 2 * out_offset) << (rs - 14) at the int16 limit. A bias of
+         * 2^24 moves the outputs about 16 to 32 steps off out_offset, so they
+         * stay inside the activation range. Half a step more puts the bias
+         * on a rounding boundary, so the sums round both ways. */
+        if (itr == 129 || itr == 130) {
+            for (int i = 0; i < out_channels; ++i) {
+                const int rs = 19 + (i & 1);
+                out_shift[i] = -rs;
+                out_mult[i] = 0x7ff00000 + rand() % 0x70000;
+                bias[i] = (itr == 129 ? 1 : -1) * ((1 << 24) + (1 << (rs - 1)));
+            }
         }
 
         /* Case 16: override ALL data with exact YOLO Op[8] values */

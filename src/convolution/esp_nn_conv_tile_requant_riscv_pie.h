@@ -161,7 +161,7 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
 }
 
 /*
- * The 16-bit constant loads of CONV_VRQ_HALF. Under ESP_NN_VLDBC_IP_BROKEN
+ * The 16-bit constant loads of CONV_VRQ_BODY. Under ESP_NN_VLDBC_IP_BROKEN
  * they step with esp.vldbc.16.xp through x12 = 2 and x13 = -10, which
  * CONV_VRQ_STEPS sets.
  */
@@ -179,8 +179,10 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
 #endif
 
 /*
- * One half (8 lanes) of a tile row of esp_nn_conv_vrq_tile8. x30 = the
- * s32 lanes, x31 = the channel constants, x26 = the 8 output bytes.
+ * Loop body of esp_nn_conv_vrq_tile8: one channel, two halves of 8 lanes.
+ * The second half uses q2/q3 in place of q0/q1, so the first half's
+ * srcmb, vsat, vunzip and store overlap the second half's loads, and the
+ * second half's tail overlaps the loop counters. x30 = the s32 lanes, x31 = the channel constants, x26 = the 8 output bytes.
  * q6 = int16 ones, q7 = 0, x28 = 14, x29 = 16, x27 = rs + 1, x24/x25 =
  * the activation range.
  * The math is that of esp_nn_dw_vrq_riscv_pie with per-channel scalars
@@ -189,49 +191,7 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
  * out = (H + 1 - 2 (v < 0) + ra rb) >> (rs + 1), saturated to int16 and
  * clamped. Every product is a 16 x 16 bit one in the QACC.
  */
-#define CONV_VRQ_HALF \
-        "esp.vld.128.ip  q0, x30, 16         \n\t" \
-        "esp.vldbc.32.ip q4, x31, 4          \n\t" \
-        "esp.vld.128.ip  q1, x30, 16         \n\t" \
-        "esp.vadd.s32    q0, q0, q4          \n\t" \
-        "esp.vadd.s32    q1, q1, q4          \n\t" \
-        CONV_VRQ_LD16("q4")                        \
-        "esp.vunzip.16   q0, q1              \n\t" \
-        CONV_VRQ_LD16("q5")                        \
-        "esp.vcmp.lt.s16 q2, q0, q7          \n\t" \
-        "esp.zero.qacc                       \n\t" \
-        "esp.vsub.s16    q3, q1, q2          \n\t" \
-        "esp.vmulas.s16.qacc q0, q4          \n\t" \
-        "esp.vcmp.lt.s16 q2, q1, q7          \n\t" \
-        "esp.srcmb.s16.qacc q1, x29, 1       \n\t" \
-        "esp.vmulas.s16.qacc q3, q4          \n\t" \
-        "esp.vmulas.s16.qacc q0, q5          \n\t" \
-        CONV_VRQ_LD16("q4")                        \
-        "esp.vadd.s16    q3, q3, q3          \n\t" \
-        "esp.orq         q2, q2, q6          \n\t" \
-        "esp.vadd.s16    q3, q3, q3          \n\t" \
-        "esp.srcmb.s16.qacc q1, x28, 1       \n\t" \
-        "esp.vmulas.s16.qacc q3, q5          \n\t" \
-        CONV_VRQ_LD16_BACK("q0")                   \
-        "esp.vmulas.s16.qacc q2, q6          \n\t" \
-        "esp.vmulas.s16.qacc q4, q0          \n\t" \
-        "esp.srcmb.s16.qacc q1, x27, 1       \n\t" \
-        "esp.vsat.s16    q1, q1, x24, x25    \n\t" \
-        "esp.vunzip.8    q1, q0              \n\t" \
-        "esp.vst.l.64.ip q1, x26, 8          \n\t"
-
-/* Loop body of esp_nn_conv_vrq_tile8: the two halves one after the other. */
-#define CONV_VRQ_BODY_SEQ \
-        CONV_VRQ_HALF \
-        CONV_VRQ_HALF \
-        "addi   x31, x31, 12                 \n\t" \
-        "addi   %[n], %[n], -1               \n\t"
-
-/* Loop body of esp_nn_conv_vrq_tile8: two CONV_VRQ_HALF passes, the second
- * with q0/q1 and q2/q3 swapped, so the first pass's srcmb, vsat, vunzip and
- * store chain overlaps the second pass's loads, and the second pass's chain
- * overlaps the loop counters. */
-#define CONV_VRQ_BODY_PAIR \
+#define CONV_VRQ_BODY \
         "esp.vld.128.ip  q0, x30, 16          \n\t" \
         "esp.vldbc.32.ip q4, x31, 4           \n\t" \
         "esp.vld.128.ip  q1, x30, 16          \n\t" \
@@ -324,27 +284,21 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
 
 /*
  * Requantizes the 8 channels of a tile at once, on PIE only: the int32
- * multiply runs as 16 x 16 bit products (see CONV_VRQ_HALF). Bit-exact with
+ * multiply runs as 16 x 16 bit products (see CONV_VRQ_BODY). Bit-exact with
  * the TFLM requant under esp_nn_conv_vrq_ok. res holds their 16 lanes
  * each (8 x 64 bytes, already extracted from the QACC), prm their
  * constants (12 bytes each), shift their shifts. The fixed registers
  * and the q6/q7 constants are set once for the 8 rows. `tile` gets 8 rows
- * of 16 bytes. Clobbers q0-q7 and the QACC. `pair` picks
- * CONV_VRQ_BODY_PAIR over CONV_VRQ_BODY_SEQ.
+ * of 16 bytes. Clobbers q0-q7 and the QACC.
  */
 static inline __attribute__((always_inline))
 void esp_nn_conv_vrq_tile8(const int32_t *res, const int32_t *prm,
                            const int32_t *shift, int32_t act_min,
-                           int32_t act_max, int8_t *tile,
-                           bool pair)
+                           int32_t act_max, int8_t *tile)
 {
     const int32_t *sp = shift;
     int32_t n = 8;
-    if (pair) {
-        CONV_VRQ_TILE8_ASM(CONV_VRQ_BODY_PAIR);
-    } else {
-        CONV_VRQ_TILE8_ASM(CONV_VRQ_BODY_SEQ);
-    }
+    CONV_VRQ_TILE8_ASM(CONV_VRQ_BODY);
 }
 
 /*

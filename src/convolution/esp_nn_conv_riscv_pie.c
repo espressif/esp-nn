@@ -775,53 +775,6 @@ static const int32_t *qacc16_vrq_table(const int32_t *filter_sum,
 }
 
 /*
- * The full 8-channel tiles of qacc16_run_channels_vrq for runs of at least
- * ESP_NN_QACC_GROUPS4_MIN tap groups, on qacc16_mac_long. It stops at the
- * first tile with a marked channel, or when fewer than 8 channels remain,
- * and returns that channel: the caller's loop runs the rest. A separate
- * function, so the caller's loop for short runs has no call in it.
- */
-__attribute__((noinline))
-static int32_t qacc16_vrq_long_tiles(const int8_t *t, const int8_t *filt_base,
-                                     int32_t count, int32_t oc_start,
-                                     int32_t oc_end, const int32_t *out_shift,
-                                     int8_t *out_base, int32_t out_stride,
-                                     int32_t act_min, int32_t act_max,
-                                     const int32_t *tab, bool mixed)
-{
-    asm volatile ("" ::: "memory");
-    const int8_t *filt = filt_base + oc_start * count;
-    int32_t acc8[8 * 16] __attribute__((aligned(16)));
-    int8_t tile[8 * 16] __attribute__((aligned(16)));
-    int32_t oc = oc_start;
-    for (; oc + 8 <= oc_end; oc += 8) {
-        const int32_t *prm = tab + 3 * oc;
-        if (mixed) {
-            bool marked = false;
-            for (int32_t j = 0; j < 8; j++) {
-                marked |= prm[3 * j] == INT32_MIN;
-            }
-            if (marked) {
-                break;
-            }
-        }
-        for (int32_t j = 0; j < 8; j++) {
-            asm volatile ("esp.zero.qacc\n\t");
-            qacc16_mac_long(t, filt, count);
-            ESP_NN_QACC_EXTRACT_S32(acc8 + 16 * j);
-            filt += count;
-        }
-        /* Halves in sequence: the paired body measured slower here while
-         * this path also ran the 3x3 im2col long runs. Not re-measured for
-         * the 1x1 runs alone. */
-        esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min, act_max,
-                              tile, false);
-        esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
-    }
-    return oc;
-}
-
-/*
  * The 1x1 form of qacc16_run_channels, 16 lanes: full 8-channel tiles are
  * requantized on PIE by esp_nn_conv_vrq_tile8 (no scalar multiply) and
  * stored as one 8-byte row per pixel. A tile with a marked channel, and
@@ -878,7 +831,7 @@ void qacc16_run_channels_vrq_impl(const int8_t *t, const int8_t *filt_base,
                 filt += count;
             }
             esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min,
-                                  act_max, tile, true);
+                                  act_max, tile);
             esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
             continue;
         }
@@ -945,9 +898,8 @@ static void qacc16_run_channels_vrq_long(const int8_t *t,
 }
 
 /* qacc16_run_channels_vrq for the 1x1 batch callers: runs of at least
- * ESP_NN_QACC_GROUPS4_MIN tap groups take qacc16_vrq_long_tiles for their
- * full tiles first. The branch sits outside the runner, so the runner's
- * loop for short runs is unchanged. */
+ * ESP_NN_QACC_GROUPS4_MIN tap groups take the long-run MAC. The branch sits
+ * outside the runner, so the runner's loop for short runs is unchanged. */
 static inline __attribute__((always_inline))
 void qacc16_run_channels_vrq_1x1(const int8_t *t, const int8_t *filt_base,
                                  int32_t count, int32_t oc_start,
@@ -959,18 +911,19 @@ void qacc16_run_channels_vrq_1x1(const int8_t *t, const int8_t *filt_base,
                                  int32_t act_min, int32_t act_max,
                                  const int32_t *tab, bool mixed)
 {
-    int32_t oc = oc_start;
+    if (oc_start >= oc_end) {
+        return;
+    }
     if (count >= 16 * ESP_NN_QACC_GROUPS4_MIN) {
-        oc = qacc16_vrq_long_tiles(t, filt_base, count, oc_start, oc_end,
-                                   out_shift, out_base, out_stride, act_min,
-                                   act_max, tab, mixed);
+        qacc16_run_channels_vrq_long(t, filt_base, count, oc_start, oc_end,
+                                     filter_sum, bias, out_mult, out_shift,
+                                     out_base, out_stride, out_offset,
+                                     act_min, act_max, tab, mixed);
+        return;
     }
-    if (oc < oc_end) {
-        qacc16_run_channels_vrq(t, filt_base, count, oc, oc_end, filter_sum,
-                                bias, out_mult, out_shift, out_base,
-                                out_stride, out_offset, act_min, act_max,
-                                tab, mixed);
-    }
+    qacc16_run_channels_vrq(t, filt_base, count, oc_start, oc_end, filter_sum,
+                            bias, out_mult, out_shift, out_base, out_stride,
+                            out_offset, act_min, act_max, tab, mixed);
 }
 
 static void im2col_stage_lanes16(const int8_t *const *bases, int32_t off,
