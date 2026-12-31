@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 108; itr++) {
+    for (int itr = 0; itr < 111; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2501,6 +2501,25 @@ void esp_nn_conv_s8_test()
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 108-110: 1x1 with channels outside the fast requant (dead channels
+         * with a huge negative bias, a live channel with a long shift and
+         * one with a multiplier past 0x7fff8000). On P4/S31 only their
+         * 8-channel tiles leave the vector requant. */
+        case 108: // in_ch 24, 40 outputs: dead channels in the first and last tile
+            in_wd = 6; in_ht = 6; in_channels = 24; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 109: // in_ch 8 (the in_ch < 16 batch), 24 outputs, 25 pixels
+            in_wd = 5; in_ht = 5; in_channels = 8; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 110: // 7x7, 140 KB filter (panel-major), a dead channel at 100
+            in_wd = 7; in_ht = 7; in_channels = 320; out_channels = 448;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2643,6 +2662,22 @@ void esp_nn_conv_s8_test()
         /* Case 84: one shift outside the fast requant range */
         if (itr == 84) {
             out_shift[out_channels - 1] = -23;
+        }
+
+        /* Cases 108-110: dead channels (bias -2^30, shift -23 as in
+         * MobileNetV2) and a live channel with a shift past -21 */
+        if (itr == 108) {
+            bias[2] = -1073741824; out_shift[2] = -23;
+            bias[33] = -1073741824; out_shift[33] = -23;
+            out_shift[17] = -22;
+            out_mult[25] = 0x7fffffff;
+        }
+        if (itr == 109) {
+            bias[9] = -1073741824; out_shift[9] = -23;
+            out_shift[22] = -22;
+        }
+        if (itr == 110) {
+            bias[100] = -1073741824; out_shift[100] = -23;
         }
 
         /* Case 16: override ALL data with exact YOLO Op[8] values */

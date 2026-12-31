@@ -7,7 +7,9 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <common_functions.h>
+#include "esp_nn_vldbc_riscv_pie.h"
 
 /*
  * Transposes 8 rows of 16 bytes in q0-q7: byte pairs (rows 2k, 2k + 1),
@@ -139,6 +141,142 @@ void esp_nn_conv_requant_tile_row(int32_t *res, const int32_t *prm,
     ESP_NN_QACC_EXTRACT_S32(res);
     TILE_RQ_SCALAR(res, res, prm[0], prm[1], 4);
     esp_nn_conv_requant_tile_vec(res, prm + 2, e1, act_min, act_max, row);
+}
+
+/* Requant gate of esp_nn_conv_vrq_tile_row for one channel: mult splits
+ * into int16 halves, the right shift rs = -shift is in [1, 20],
+ * (1 + 2 * out_offset) << (rs - min(rs, 14)) fits int16, and
+ * |acc + comb| < 2^26 for |acc| <= count * 128 * 128. */
+static inline bool esp_nn_conv_vrq_ok(int32_t comb, int32_t mult,
+                                      int32_t shift, int32_t count,
+                                      int32_t out_offset)
+{
+    const int32_t rs = -shift;
+    if (mult < 0 || mult >= 0x7fff8000 || rs < 1 || rs > 20 ||
+            out_offset < -128 || out_offset > 127) {
+        return false;
+    }
+    const int32_t ra = (1 + 2 * out_offset) * (1 << (rs - (rs < 14 ? rs : 14)));
+    const int64_t bound = (int64_t) count * 128 * 128 +
+                          (comb < 0 ? -(int64_t) comb : comb);
+    return ra >= -32768 && ra <= 32767 && bound < (1LL << 26);
+}
+
+/* Per-channel constants of esp_nn_conv_vrq_tile_row, 12 bytes:
+ * p[0] = comb, then int16 ml, mh (mult = mh * 2^16 + ml, ml signed) and
+ * int16 ra, rb (ra * rb = (1 + 2 * out_offset) << rs). */
+static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
+                                          int32_t shift, int32_t out_offset,
+                                          int32_t *p)
+{
+    const int32_t rs = -shift;
+    const int32_t ml = (int16_t) mult;
+    const int32_t mh = (mult - ml) >> 16;
+    const int32_t b = rs < 14 ? rs : 14;
+    const int32_t ra = (1 + 2 * out_offset) * (1 << (rs - b));
+    const int32_t rb = 1 << b;
+    int16_t *h = (int16_t *) (p + 1);
+    p[0] = comb;
+    h[0] = (int16_t) ml;
+    h[1] = (int16_t) mh;
+    h[2] = (int16_t) ra;
+    h[3] = (int16_t) rb;
+}
+
+/*
+ * The 16-bit constant loads of CONV_VRQ_HALF. Under ESP_NN_VLDBC_IP_BROKEN
+ * they step with esp.vldbc.16.xp through x12 = 2 and x13 = -10, which
+ * CONV_VRQ_STEPS sets.
+ */
+#if ESP_NN_VLDBC_IP_BROKEN
+#define CONV_VRQ_LD16(q)      "esp.vldbc.16.xp " q ", x31, x12        \n\t"
+#define CONV_VRQ_LD16_BACK(q) "esp.vldbc.16.xp " q ", x31, x13        \n\t"
+#define CONV_VRQ_STEPS        "li     x12, 2                       \n\t" \
+                              "li     x13, -10                     \n\t"
+#define CONV_VRQ_CLOBBERS     "x12", "x13",
+#else
+#define CONV_VRQ_LD16(q)      "esp.vldbc.16.ip " q ", x31, 2          \n\t"
+#define CONV_VRQ_LD16_BACK(q) "esp.vldbc.16.ip " q ", x31, -10        \n\t"
+#define CONV_VRQ_STEPS        ""
+#define CONV_VRQ_CLOBBERS
+#endif
+
+/*
+ * One half (8 lanes) of esp_nn_conv_vrq_tile_row. x30 = the s32 lanes,
+ * x31 = the channel constants, x26 = the 8 output bytes. q6 = int16 ones,
+ * q7 = 0, x28 = 14, x29 = 16, x27 = rs + 1, x24/x25 = activation range.
+ * The math is that of esp_nn_dw_vrq_riscv_pie with per-channel scalars
+ * broadcast: v = acc + comb = vh * 2^16 + vl (vl signed),
+ * H = 4 vh mh + floor((vh ml + vl mh + floor(vl ml / 2^16)) / 2^14),
+ * out = (H + 1 - 2 (v < 0) + ra rb) >> (rs + 1), saturated to int16 and
+ * clamped. Every product is a 16 x 16 bit one in the QACC.
+ */
+#define CONV_VRQ_HALF \
+        "esp.vld.128.ip  q0, x30, 16         \n\t" \
+        "esp.vld.128.ip  q1, x30, 16         \n\t" \
+        "esp.vldbc.32.ip q4, x31, 4          \n\t" \
+        "esp.vadd.s32    q0, q0, q4          \n\t" \
+        "esp.vadd.s32    q1, q1, q4          \n\t" \
+        CONV_VRQ_LD16("q4")                        \
+        "esp.vunzip.16   q0, q1              \n\t" \
+        CONV_VRQ_LD16("q5")                        \
+        "esp.vcmp.lt.s16 q2, q0, q7          \n\t" \
+        "esp.zero.qacc                       \n\t" \
+        "esp.vsub.s16    q3, q1, q2          \n\t" \
+        "esp.vmulas.s16.qacc q0, q4          \n\t" \
+        "esp.vcmp.lt.s16 q2, q1, q7          \n\t" \
+        "esp.srcmb.s16.qacc q1, x29, 1       \n\t" \
+        "esp.vmulas.s16.qacc q3, q4          \n\t" \
+        "esp.vmulas.s16.qacc q0, q5          \n\t" \
+        CONV_VRQ_LD16("q4")                        \
+        "esp.vadd.s16    q3, q3, q3          \n\t" \
+        "esp.orq         q2, q2, q6          \n\t" \
+        "esp.vadd.s16    q3, q3, q3          \n\t" \
+        "esp.srcmb.s16.qacc q1, x28, 1       \n\t" \
+        "esp.vmulas.s16.qacc q3, q5          \n\t" \
+        CONV_VRQ_LD16_BACK("q0")                   \
+        "esp.vmulas.s16.qacc q2, q6          \n\t" \
+        "esp.vmulas.s16.qacc q4, q0          \n\t" \
+        "esp.srcmb.s16.qacc q1, x27, 1       \n\t" \
+        "esp.vsat.s16    q1, q1, x24, x25    \n\t" \
+        "esp.vunzip.8    q1, q0              \n\t" \
+        "esp.vst.l.64.ip q1, x26, 8          \n\t"
+
+/*
+ * Requantizes the 16 QACC lanes (16 pixels of one output channel) into one
+ * 16-byte tile row, on PIE only: the int32 multiply runs as 16 x 16 bit
+ * products (see CONV_VRQ_HALF). Bit-exact with the TFLM requant under
+ * esp_nn_conv_vrq_ok. prm comes from esp_nn_conv_vrq_params, sh = 1 - shift.
+ * `res` is a 16-byte aligned 64-byte buffer. `row` is 16-byte aligned.
+ * Clobbers q0-q7 and the QACC.
+ */
+static inline __attribute__((always_inline))
+void esp_nn_conv_vrq_tile_row(int32_t *res, const int32_t *prm, int32_t sh,
+                              int32_t act_min, int32_t act_max, int8_t *row)
+{
+    ESP_NN_QACC_EXTRACT_S32(res);
+    asm volatile (
+        "mv     x30, %[res]                  \n\t"
+        "mv     x31, %[prm]                  \n\t"
+        "mv     x26, %[row]                  \n\t"
+        "mv     x27, %[sh]                   \n\t"
+        "mv     x24, %[lo]                   \n\t"
+        "mv     x25, %[hi]                   \n\t"
+        "li     x28, 14                      \n\t"
+        "li     x29, 16                      \n\t"
+        CONV_VRQ_STEPS
+        /* q7 = 0, q6 = int16 ones */
+        "esp.zero.q      q7                  \n\t"
+        "esp.vcmp.eq.s16 q6, q7, q7          \n\t"
+        "esp.vsub.s16    q6, q7, q6          \n\t"
+        CONV_VRQ_HALF
+        CONV_VRQ_HALF
+        :
+        : [res] "r"(res), [prm] "r"(prm), [row] "r"(row), [sh] "r"(sh),
+          [lo] "r"(act_min), [hi] "r"(act_max)
+        : CONV_VRQ_CLOBBERS "x24", "x25", "x26", "x27",
+          "x28", "x29", "x30", "x31", "memory"
+    );
 }
 
 /*
