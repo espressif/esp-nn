@@ -14,6 +14,7 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 - Convolution on RISC-V: the generic kernel computes four output channels at a time. ESP32-C2, C3, C5, C6 and H2 use it for every convolution. ESP32-P4 and ESP32-S31 use it for small filter windows and for the last output rows of some convolutions.
 - ESP32-P4 and ESP32-S31: 1x1 and 3x3 im2col convolutions are faster on one core, by 5% to 26% on the ESP32-P4 `bench_app` shapes, and by up to 46% on larger MobileNetV2 and YOLO11n layer sizes. A filter larger than the L2 cache is read once per layer, and the requantization runs on PIE.
+- 1x1 convolution on the RISC-V chips without PIE: four pixels by four output channels at a time, with a scratch buffer of 8 bytes per input channel, 2 KB at most. It covers 4 to 256 input channels and 8 or more output channels, both multiples of 4, without padding. `esp_nn_get_conv_scratch_size()` now returns that size where it returned 0. Without a buffer the kernel above runs, with the same output.
 
 ### Changed
 

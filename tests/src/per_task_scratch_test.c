@@ -12,10 +12,12 @@
  * With CONFIG_NN_PER_TASK_SCRATCH, each task keeps the buffer it set:
  * 1. Another task unsets the conv and depthwise scratch buffers; this task's
  *    kernels still use the buffers it set and give the same results.
- * 2. Two tasks, one on each core where there are two, run conv and depthwise
+ * 2. Another task sets its own buffers; this task's kernels do not write to
+ *    them.
+ * 3. Two tasks, one on each core where there are two, run conv and depthwise
  *    in a loop, each with its own shapes, data and buffers, and give the same
  *    results as each task alone.
- * 3. On the chips where the batched fully connected call runs as a 1x1
+ * 4. On the chips where the batched fully connected call runs as a 1x1
  *    convolution, a task that has not set a conv buffer still uses the one
  *    another task sets after that call. */
 
@@ -64,6 +66,11 @@
 static const conv_params_t conv_prm = {.in_offset = 7, .out_offset = -3, .stride = {1, 1},
                                        .padding = {1, 1}, .dilation = {0, 0},
                                        .activation = {-128, 127}};
+/* 1x1 conv: on the chips with the generic RISC-V kernels, the only one that
+ * takes a scratch buffer. */
+static const conv_params_t conv_1x1_prm = {.in_offset = 7, .out_offset = -3, .stride = {1, 1},
+                                           .padding = {0, 0}, .dilation = {1, 1},
+                                           .activation = {-128, 127}};
 static const dw_conv_params_t dw_prm = {.in_offset = 7, .out_offset = -3, .ch_mult = 1,
                                         .stride = {1, 1}, .padding = {1, 1}, .dilation = {0, 0},
                                         .activation = {-128, 127}};
@@ -85,6 +92,7 @@ typedef struct {
     int32_t *shift;
     int32_t *mult;
     int8_t *conv_ref;
+    int8_t *conv_1x1_ref;
     int8_t *dw_ref;
     int conv_scratch_size;
     int dw_scratch_size;
@@ -126,13 +134,21 @@ static bool pts_data_init(pts_data_t *d, int wd, int ht, int ch, int out_ch, uns
     d->shift = pts_alloc(quant_ch * sizeof(int32_t));
     d->mult = pts_alloc(quant_ch * sizeof(int32_t));
     d->conv_ref = pts_alloc(d->conv_out_size);
+    d->conv_1x1_ref = pts_alloc(d->conv_out_size);
     d->dw_ref = pts_alloc(d->dw_out_size);
     d->conv_scratch_size = esp_nn_get_conv_scratch_size(&d->in_dims, &d->conv_filter_dims,
                                                         &d->conv_out_dims, &conv_prm);
+    /* The 3x3 and the 1x1 conv run with the same buffer. */
+    const data_dims_t filter_1x1_dims = {.width = 1, .height = 1, .channels = ch, .extra = 1};
+    const int size_1x1 = esp_nn_get_conv_scratch_size(&d->in_dims, &filter_1x1_dims,
+                                                      &d->conv_out_dims, &conv_1x1_prm);
+    if (size_1x1 > d->conv_scratch_size) {
+        d->conv_scratch_size = size_1x1;
+    }
     d->dw_scratch_size = esp_nn_get_depthwise_conv_scratch_size(&d->in_dims, &d->dw_filter_dims,
                                                                 &d->dw_out_dims, &dw_prm);
     if (!(d->input && d->conv_filter && d->dw_filter && d->bias && d->shift && d->mult &&
-            d->conv_ref && d->dw_ref)) {
+            d->conv_ref && d->conv_1x1_ref && d->dw_ref)) {
         return false;
     }
 
@@ -163,6 +179,7 @@ static void pts_data_free(pts_data_t *d)
     heap_caps_free(d->shift);
     heap_caps_free(d->mult);
     heap_caps_free(d->conv_ref);
+    heap_caps_free(d->conv_1x1_ref);
     heap_caps_free(d->dw_ref);
 }
 
@@ -176,6 +193,16 @@ static void pts_conv(const pts_data_t *d, int8_t *out)
     const quant_data_t q = {.shift = d->shift, .mult = d->mult};
     esp_nn_conv_s8(&d->in_dims, d->input, &d->conv_filter_dims, d->conv_filter, d->bias,
                    &d->conv_out_dims, out, &conv_prm, &q);
+}
+
+/* 1x1 with the first weights of the 3x3 filter. */
+static void pts_conv_1x1(const pts_data_t *d, int8_t *out)
+{
+    const quant_data_t q = {.shift = d->shift, .mult = d->mult};
+    const data_dims_t filter_dims = {.width = 1, .height = 1,
+                                     .channels = d->in_dims.channels, .extra = 1};
+    esp_nn_conv_s8(&d->in_dims, d->input, &filter_dims, d->conv_filter, d->bias,
+                   &d->conv_out_dims, out, &conv_1x1_prm, &q);
 }
 
 static void pts_dw(const pts_data_t *d, int8_t *out)
@@ -192,6 +219,7 @@ static void pts_data_ref(pts_data_t *d, void *conv_scratch, void *dw_scratch)
     esp_nn_set_conv_scratch_buf(conv_scratch);
     esp_nn_set_depthwise_conv_scratch_buf(dw_scratch);
     pts_conv(d, d->conv_ref);
+    pts_conv_1x1(d, d->conv_1x1_ref);
     pts_dw(d, d->dw_ref);
 }
 
@@ -204,11 +232,14 @@ static uint32_t pts_run_conv(const pts_data_t *d, int8_t *out)
     return memcmp(out, d->conv_ref, d->conv_out_size) != 0;
 }
 
-/* Runs conv and depthwise once with the scratch buffers set before; returns
+/* Runs conv, 1x1 conv and depthwise once with the scratch buffers set before; returns
  * the number of results that differ from the reference. */
 static uint32_t pts_run(const pts_data_t *d, int8_t *out)
 {
     uint32_t bad = pts_run_conv(d, out);
+    memset(out, 0x55, d->conv_out_size);
+    pts_conv_1x1(d, out);
+    bad += memcmp(out, d->conv_1x1_ref, d->conv_out_size) != 0;
     memset(out, 0x55, d->dw_out_size);
     pts_dw(d, out);
     bad += memcmp(out, d->dw_ref, d->dw_out_size) != 0;
@@ -230,6 +261,25 @@ static void pts_unset_task(void *arg)
     esp_nn_set_depthwise_conv_scratch_buf(NULL);
     xSemaphoreGive(t->done);
     vTaskSuspend(NULL);
+}
+
+static void pts_set_task(void *arg)
+{
+    pts_task_t *t = (pts_task_t *) arg;
+    esp_nn_set_conv_scratch_buf(t->conv_scratch);
+    esp_nn_set_depthwise_conv_scratch_buf(t->dw_scratch);
+    xSemaphoreGive(t->done);
+    vTaskSuspend(NULL);
+}
+
+static bool pts_all_bytes(const void *buf, int size, uint8_t value)
+{
+    for (int i = 0; i < size; i++) {
+        if (((const uint8_t *) buf)[i] != value) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void pts_loop_task(void *arg)
@@ -364,7 +414,28 @@ void esp_nn_per_task_scratch_test(void)
     }
     pts_stop(h_a);
 
-    /* 2. A task on each core runs kernels at the same time with its own
+    /* 2. Another task sets its own buffers after this task set its own: this
+     * task's kernels must not write to them. */
+    if (db.conv_scratch_size > 0) {
+        memset(b.conv_scratch, 0x5a, db.conv_scratch_size);
+    }
+    if (db.dw_scratch_size > 0) {
+        memset(b.dw_scratch, 0x5a, db.dw_scratch_size);
+    }
+    h_a = pts_start(pts_set_task, "pts_set", &b, stack_a, tcb_a, other_core);
+    if (h_a == NULL || xSemaphoreTake(self.done, pdMS_TO_TICKS(10000)) != pdTRUE) {
+        TEST_FAIL("per-task scratch: the other task did not run\n");
+    } else if (pts_run(&da, self.out) != 0) {
+        TEST_FAIL("per-task scratch: wrong results after another task set its buffers\n");
+    } else if (!pts_all_bytes(b.conv_scratch, db.conv_scratch_size, 0x5a) ||
+               !pts_all_bytes(b.dw_scratch, db.dw_scratch_size, 0x5a)) {
+        TEST_FAIL("per-task scratch: this task's kernels wrote to another task's buffers\n");
+    } else {
+        TEST_PASS("per-task scratch: this task's kernels leave another task's buffers alone\n");
+    }
+    pts_stop(h_a);
+
+    /* 3. A task on each core runs kernels at the same time with its own
      * shape, data and buffers. The dual-core worker is off for this part, so
      * it checks only the scratch buffers: contention with the worker is the
      * dual_core suite's job. */
@@ -379,9 +450,9 @@ void esp_nn_per_task_scratch_test(void)
         TEST_FAIL("per-task scratch: the kernel tasks did not finish\n");
     } else if (a.mismatches != 0 || b.mismatches != 0) {
         TEST_FAIL("per-task scratch: %" PRIu32 " and %" PRIu32 " of %d results differ with two tasks running kernels\n",
-                  a.mismatches, b.mismatches, 2 * PTS_ITERATIONS);
+                  a.mismatches, b.mismatches, 3 * PTS_ITERATIONS);
     } else {
-        TEST_PASS("per-task scratch: %d conv and depthwise runs in each of two tasks match the reference\n",
+        TEST_PASS("per-task scratch: %d conv, 1x1 conv and depthwise runs in each of two tasks match the reference\n",
                   PTS_ITERATIONS);
     }
     pts_stop(h_a);
@@ -391,7 +462,7 @@ void esp_nn_per_task_scratch_test(void)
     }
 
 #if defined(PTS_FC_VIA_CONV)
-    /* 3. The batched fully connected call lends its buffer to the conv and
+    /* 4. The batched fully connected call lends its buffer to the conv and
      * then puts back what the calling task had: here no buffer of its own,
      * so the task still follows the one this task sets afterwards. */
     {
