@@ -13,10 +13,12 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 ### Performance
 
 - Convolution on RISC-V: the generic kernel computes four output channels at a time. ESP32-C2, C3, C5, C6 and H2 use it for every convolution. ESP32-P4 and ESP32-S31 use it for small filter windows and for the last output rows of some convolutions.
+- ESP32-P4 and ESP32-S31: 1x1 and 3x3 im2col convolutions are faster on one core, by 5% to 26% on the ESP32-P4 `bench_app` shapes, and by up to 46% on larger MobileNetV2 and YOLO11n layer sizes. A filter larger than the L2 cache is read once per layer, and the requantization runs on PIE.
 
 ### Changed
 
 - ESP32-P4: `CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE` is at least 3072, as the worker peaks at about 2.3 KB. Values of 2048 to 3071 in an `sdkconfig` no longer apply.
+- ESP32-P4 and ESP32-S31: the task that calls `esp_nn_conv_s8` needs about 700 more bytes of stack for 1x1 and 3x3 im2col layers, for the requantization's accumulators.
 
 ### Fixed
 
