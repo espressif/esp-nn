@@ -1584,12 +1584,55 @@ static void esp_nn_conv_s8_im2col(
             tab = qacc16_requant_table_w(filter_sum, bias, quant_data->mult,
                     quant_data->shift, out_ch, window_len, out_offset,
                     tab_buf, ESP_NN_CONV_OC16_TAB_WORDS);
-            if (tab) {
-                esp_nn_conv_s8_oc16_pie(input_dims, input_data, filter_dims,
-                                        filter_data, output_dims, out_data,
-                                        conv_params, tab, work);
-                return;
+            if (tab == NULL) {
+                /* A channel outside the fast requant (a dead channel's huge
+                 * bias or shift, say) keeps the kernel. Requant and clamp
+                 * are monotonic in the accumulator, so when both ends of its
+                 * range give the same byte, the channel is that constant:
+                 * {value, -, INT32_MIN + 1, -}. Otherwise it is requantized
+                 * in scalar: {comb, mult, INT32_MIN, shift}. */
+                const int32_t bound = window_len * 128 * 128;
+                for (int32_t oc = 0; oc < out_ch; oc++) {
+                    int32_t *p = tab_buf + ESP_NN_CONV_OC16_TAB_WORDS * oc;
+                    const int32_t comb = filter_sum[oc] + (bias ? bias[oc] : 0);
+                    const int32_t m = quant_data->mult[oc];
+                    const int32_t sh = quant_data->shift[oc];
+                    if (esp_nn_conv_requant_fast_ok(comb, m, sh, bound,
+                                                    out_offset)) {
+                        esp_nn_conv_requant_params(comb, m, sh, out_offset, p);
+                        p[3] = 1 - sh;
+                        continue;
+                    }
+                    /* comb +/- bound must not wrap, also after the left
+                     * shift of a positive shift, so the requant is monotonic
+                     * over every sum the kernel can see. */
+                    const int64_t ls = (int64_t)1 << (sh > 0 ? sh : 0);
+                    const bool fits = ((int64_t)comb - bound) * ls >= INT32_MIN &&
+                                      ((int64_t)comb + bound) * ls <= INT32_MAX;
+                    /* The exact requant, as in the kernel, also with
+                     * CONFIG_NN_SKIP_NUDGE. */
+                    int32_t v[2] = {0, 1};
+                    for (int e = 0; fits && e < 2; e++) {
+                        const int32_t r = esp_nn_multiply_by_quantized_mult(
+                                e ? comb + bound : comb - bound, m, sh) + out_offset;
+                        v[e] = max(activation_min, min(r, activation_max));
+                    }
+                    if (fits && v[0] == v[1]) {
+                        p[0] = v[0];
+                        p[2] = INT32_MIN + 1;
+                    } else {
+                        p[0] = comb;
+                        p[1] = m;
+                        p[2] = INT32_MIN;
+                        p[3] = sh;
+                    }
+                }
+                tab = tab_buf;
             }
+            esp_nn_conv_s8_oc16_pie(input_dims, input_data, filter_dims,
+                                    filter_data, output_dims, out_data,
+                                    conv_params, tab, work);
+            return;
         } else {
             tab = qacc16_requant_table(filter_sum, bias, quant_data->mult,
                     quant_data->shift, out_ch, window_len, out_offset,

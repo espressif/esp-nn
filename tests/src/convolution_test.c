@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 115; itr++) {
+    for (int itr = 0; itr < 116; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2545,6 +2545,17 @@ void esp_nn_conv_s8_test()
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
+        case 115: // RGB stem, 3x3 stride 2, with two dead channels (huge
+                 // negative bias, shift past the fast requant) and one live
+                 // channel past the fast requant: on P4/S31 the short-row
+                 // kernel writes the dead ones as constants and requantizes
+                 // the live one in scalar. 65x33 gives 32x16 output pixels,
+                 // so each half of a split over the rows has the kernel's
+                 // minimum of 256.
+            in_wd = 65; in_ht = 33; in_channels = 3; out_channels = 32;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2703,6 +2714,17 @@ void esp_nn_conv_s8_test()
         }
         if (itr == 110) {
             bias[100] = -1073741824; out_shift[100] = -23;
+        }
+
+        if (itr == 115) {
+            bias[5] = -1073741824;
+            out_shift[5] = -25;
+            bias[20] = -1073741824;
+            out_shift[20] = -23;
+            /* Live, past the fast requant: the sums straddle a rounding
+             * step, so the channel is not a constant. */
+            bias[11] = 1 << 21;
+            out_shift[11] = -22;
         }
 
         /* Case 16: override ALL data with exact YOLO Op[8] values */

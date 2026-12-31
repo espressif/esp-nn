@@ -68,7 +68,10 @@ static inline int32_t esp_nn_conv_oc16_work_size(int32_t window_len,
 #define ESP_NN_CONV_OC16_TAB_WORDS 4
 
 /* tab: per-channel requant constants, ESP_NN_CONV_OC16_TAB_WORDS words
- * per channel, 16-byte aligned. work: esp_nn_conv_oc16_work_size bytes. */
+ * per channel, 16-byte aligned. A channel outside the fast requant has
+ * {value, -, INT32_MIN + 1, -} when it is constant, or
+ * {comb, mult, INT32_MIN, shift} when it is requantized in scalar.
+ * work: esp_nn_conv_oc16_work_size bytes. */
 void esp_nn_conv_s8_oc16_pie(const data_dims_t *input_dims,
                              const int8_t *input_data,
                              const data_dims_t *filter_dims,
