@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 113; itr++) {
+    for (int itr = 0; itr < 115; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2532,6 +2532,18 @@ void esp_nn_conv_s8_test()
             in_wd = 21; in_ht = 21; in_channels = 128; out_channels = 136;
             filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
             stride_wd = 2; stride_ht = 2;
+            break;
+        /* 113-114: P4/S31 1x1 tap groups of 16 (esp.vsmulas) with a tap
+         * tail, filter rows at odd offsets */
+        case 113: // in_ch 31: one group and 15 tail taps, 19 outputs
+            in_wd = 7; in_ht = 5; in_channels = 31; out_channels = 19;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 114: // in_ch 49: three groups and 1 tail tap, 27 outputs
+            in_wd = 6; in_ht = 6; in_channels = 49; out_channels = 27;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
             break;
         default: // ch % 8 == 0
             in_wd = 8;

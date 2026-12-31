@@ -351,6 +351,77 @@ void qacc16_mac_continue(const int8_t *trans, const int8_t *filt, int32_t cnt)
     );
 }
 
+/*
+ * As qacc16_mac_continue, with whole groups of 16 taps on
+ * esp.vsmulas.s8.qacc: one 16-byte filter load per group, then each tap
+ * multiplies the 16 lanes by filter byte `sel` of that load while it loads
+ * the lanes of the tap two ahead (q0-q3 in turn). That is 17 instructions
+ * per 16 taps, against 32 with a broadcast load per tap. The filter load
+ * may be unaligned (ESP_NN_PIE_ENABLE). The last group does not load past
+ * its taps. Taps past the last group run in qacc16_mac_continue.
+ * Integer sums in another order: the result is bit-identical.
+ */
+static inline __attribute__((always_inline))
+void qacc16_mac_sel(const int8_t *trans, const int8_t *filt, int32_t cnt)
+{
+    const int32_t groups = cnt >> 4;
+    if (groups) {
+        asm volatile (
+        "mv     x30, %[trans]                \n\t"
+        "mv     x31, %[flt]                  \n\t"
+        "addi   t4, %[g], -1                 \n\t"
+        "esp.vld.128.ip  q0, x30, 16         \n\t"
+        "esp.vld.128.ip  q1, x30, 16         \n\t"
+        "beqz   t4, 2f                       \n\t"
+        "1:                                  \n\t"
+        "esp.vld.128.ip  q7, x31, 16         \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 0 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 1 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 4 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 5 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 8 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 9 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 12 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 13 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 14 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 15 \n\t"
+        "addi   t4, t4, -1                   \n\t"
+        "bnez   t4, 1b                       \n\t"
+        "2:                                  \n\t"
+        "esp.vld.128.ip  q7, x31, 16         \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 0 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 1 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 4 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 5 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 8 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 9 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 12 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 13 \n\t"
+        "esp.vsmulas.s8.qacc q2, q7, 14           \n\t"
+        "esp.vsmulas.s8.qacc q3, q7, 15           \n\t"
+        :
+        : [trans] "r"(trans), [flt] "r"(filt), [g] "r"(groups)
+        : "x30", "x31", "t4", "memory"
+        );
+    }
+    if (cnt & 15) {
+        qacc16_mac_continue(trans + 256 * groups, filt + 16 * groups,
+                            cnt & 15);
+    }
+}
+
 /* Fills tab[words * oc ..] with the fast-requant constants of each
  * channel and returns tab when every channel in [0, n_oc) takes the fast
  * requant, else NULL. words is 3, or 4 to add e1 = 1 - shift for the oc16
@@ -418,7 +489,7 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
         for (; oc + 8 <= oc_end; oc += 8) {
             for (int32_t j = 0; j < 8; j++, prm += 3) {
                 asm volatile ("esp.zero.qacc\n\t");
-                qacc16_mac_continue(t, filt, count);
+                qacc16_mac_sel(t, filt, count);
                 esp_nn_conv_requant_tile_row(results, prm,
                         1 - out_shift[oc + j], act_min, act_max,
                         tile + 16 * j);
@@ -432,7 +503,7 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
     const int32_t acc_bound = count * 128 * 128;
     for (; oc < oc_end; oc++) {
         asm volatile ("esp.zero.qacc\n\t");
-        qacc16_mac_continue(t, filt, count);
+        qacc16_mac_sel(t, filt, count);
         ESP_NN_QACC_EXTRACT_S32(results);
         if (tab) {
             esp_nn_conv_requant_lanes_fast(results, lanes, tab + 3 * oc,
@@ -516,7 +587,7 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
         if (!marked) {
             for (int32_t j = 0; j < 8; j++) {
                 asm volatile ("esp.zero.qacc\n\t");
-                qacc16_mac_continue(t, filt, count);
+                qacc16_mac_sel(t, filt, count);
                 esp_nn_conv_vrq_tile_row(results, prm + 3 * j,
                         1 - out_shift[oc + j], act_min, act_max,
                         tile + 16 * j);
@@ -527,7 +598,7 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
         }
         for (int32_t j = 0; j < 8; j++) {
             asm volatile ("esp.zero.qacc\n\t");
-            qacc16_mac_continue(t, filt, count);
+            qacc16_mac_sel(t, filt, count);
             ESP_NN_QACC_EXTRACT_S32(results);
             const int32_t c = oc + j;
             const int32_t comb = filter_sum[c] + (bias ? bias[c] : 0);
@@ -539,7 +610,7 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
     }
     for (; oc < oc_end; oc++) {
         asm volatile ("esp.zero.qacc\n\t");
-        qacc16_mac_continue(t, filt, count);
+        qacc16_mac_sel(t, filt, count);
         ESP_NN_QACC_EXTRACT_S32(results);
         const int32_t comb = filter_sum[oc] + (bias ? bias[oc] : 0);
         esp_nn_conv_requant_lanes_pie(results, 16, comb, out_mult[oc],
