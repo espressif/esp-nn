@@ -553,7 +553,7 @@ static const int32_t *qacc16_vrq_table(const int32_t *filter_sum,
 
 /*
  * The 1x1 form of qacc16_run_channels, 16 lanes: full 8-channel tiles are
- * requantized on PIE by esp_nn_conv_vrq_tile_row (no scalar multiply) and
+ * requantized on PIE by esp_nn_conv_vrq_tile8 (no scalar multiply) and
  * stored as one 8-byte row per pixel. A tile with a marked channel, and
  * the channel tail, run one channel at a time with the scalar requant.
  */
@@ -572,7 +572,10 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
      * operands. Every store that staged t must land before it. */
     asm volatile ("" ::: "memory");
     const int8_t *filt = filt_base + oc_start * count;
-    int32_t results[16] __attribute__((aligned(16)));
+    /* The 16 lanes of the 8 channels of a tile; the first 16 also serve
+     * the one-channel paths. */
+    int32_t acc8[8 * 16] __attribute__((aligned(16)));
+    int32_t *results = acc8;
     int8_t tile[8 * 16] __attribute__((aligned(16)));
     const int32_t acc_bound = count * 128 * 128;
     int32_t oc = oc_start;
@@ -585,14 +588,16 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
             }
         }
         if (!marked) {
+            /* MAC the 8 channels, then requantize them in one call that
+             * sets its constants once. */
             for (int32_t j = 0; j < 8; j++) {
                 asm volatile ("esp.zero.qacc\n\t");
                 qacc16_mac_sel(t, filt, count);
-                esp_nn_conv_vrq_tile_row(results, prm + 3 * j,
-                        1 - out_shift[oc + j], act_min, act_max,
-                        tile + 16 * j);
+                ESP_NN_QACC_EXTRACT_S32(acc8 + 16 * j);
                 filt += count;
             }
+            esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min,
+                                  act_max, tile);
             esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
             continue;
         }
