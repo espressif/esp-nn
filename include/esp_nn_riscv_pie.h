@@ -390,7 +390,7 @@ static inline __attribute__((always_inline)) void esp_nn_fully_connected_per_ch_
     }
 #if ESP_NN_DUAL_CORE_SUPPORTED
     if (batches > 1 && out_channels >= ESP_NN_FC_BATCH_DUAL_MIN_OUT &&
-            row_len >= 16) {
+            esp_nn_fc_p4_batch_dual_row_ok(row_len, batches)) {
         esp_nn_fc_batch_n_split_riscv_pie(input_data, input_offset, row_len,
                 filter_data, filter_offset, bias, out_data, out_channels,
                 out_offset, out_shift, out_mult, activation_min, activation_max,

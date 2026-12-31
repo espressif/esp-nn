@@ -14,6 +14,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 - Convolution on RISC-V: the generic kernel computes four output channels at a time. ESP32-C2, C3, C5, C6 and H2 use it for every convolution. ESP32-P4 and ESP32-S31 use it for small filter windows and for the last output rows of some convolutions.
 
+### Changed
+
+- ESP32-P4: with the dual-core worker active, batched fully connected splits a row of 8 to 15 from a batch of 4 when there are at least 32 outputs. Those shapes no longer take the 1x1 convolution. Batch 2 and 3 keep the row floor of 16. A batch of 16 or more still takes the 1x1 when otherwise eligible.
+
 ### Fixed
 
 - Build outside ESP-IDF: `esp_memory_utils.h` and `soc/soc.h` are included only when `ESP_PLATFORM` is defined (#78, #81).

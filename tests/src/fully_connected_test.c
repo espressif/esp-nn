@@ -875,6 +875,10 @@ void esp_nn_fully_connected_dual_core_s8_test()
  * correction. The other cases use input offset 7.
  * 4x16x48 splits on P4. S3 keeps it on one core, because a row of
  * 16 misses the dot path.
+ * 4x8x32 and 4x15x48 split on P4. The row is shorter than 16, and the
+ * batch is at least 4 with at least 32 outputs. 3x8x32 stays on one
+ * core on P4, because batch 2 and 3 keep the row floor of 16. S3 keeps
+ * all three on one core.
  * 4x64x49 is odd, so one core owns one more channel. 4x64x64 passes bias.
  * 4x64x24 is under both floors. The sixth case repeats 4x64x32 with filter
  * offset 5, the nonzero value the small single-core sweeps use. Both cores
@@ -882,11 +886,12 @@ void esp_nn_fully_connected_dual_core_s8_test()
  * 4x40x48 splits on P4. The row is not a multiple of 16, so the worker loads
  * unaligned rows after test_app has cleared the PIE unaligned-load bit.
  * S3 keeps 4x40x48 on one core, because a row of 40 misses the dot path.
- * The last case repeats 4x64x32 with the input one byte past alignment and
- * the filter left aligned, so S3 passes the filter to the dot first. The
- * earlier cases keep both operands 16-byte aligned. Per-channel shift and
- * multiplier are not one value for every output. The output is filled with
- * 0x5a, and 16 bytes after the last batch must stay 0x5a.
+ * The aligned 4x64x32 case with input offset 7 is repeated with the input
+ * one byte past alignment and the filter left aligned, so S3 passes the
+ * filter to the dot first. The other cases keep both operands 16-byte
+ * aligned. Per-channel shift and multiplier are not one value for every
+ * output. The output is filled with 0x5a, and 16 bytes after the last
+ * batch must stay 0x5a.
  */
 void esp_nn_fully_connected_per_ch_s8_batch_dual_core_test()
 {
@@ -907,6 +912,9 @@ void esp_nn_fully_connected_per_ch_s8_batch_dual_core_test()
         {4, 64, 32, 0, 5, 7, 0},
         {4, 40, 48, 0, 0, 7, 0},
         {4, 64, 32, 0, 0, 7, 1},
+        {4,  8, 32, 0, 0, 7, 0},
+        {4, 15, 48, 0, 0, 7, 0},
+        {3,  8, 32, 0, 0, 7, 0},
     };
     const int32_t out_offset = 7;
     const int32_t activation_min = -128;
@@ -1021,7 +1029,9 @@ void esp_nn_fully_connected_per_ch_s8_batch_test()
      * offsets, so it covers unaligned filter rows. in_off 0 skips the
      * correction. On P4 and S31, a row shorter
      * than 16 with more than one batch and filter offset 0 stays in the batch
-     * scalar loop. A single batch calls the per-row kernel once. A nonzero
+     * scalar loop, except on dual-core P4 from a batch of 4 with at least
+     * 32 outputs and a row of 8 to 15, which splits. A single batch calls
+     * the per-row kernel once. A nonzero
      * filter offset that the split declines calls the per-row kernel once
      * per batch. When the split takes it, each core calls that kernel on
      * its own channels. with_bias passes one bias array to the
@@ -1150,9 +1160,9 @@ static int fc_1x1_no_conv(const int8_t *input, int32_t input_offset,
  * numbers are written on the row. On S3, a batch of 1 or 2 whose row
  * length is not a multiple of 8 stays on fully connected even when the
  * worker is active. On P4 and S31 a row shorter than 8 or fewer than 4
- * outputs stay on fully connected. Otherwise a batch of 16 takes the 1x1,
- * with the worker on or off. With the worker on, a row shorter than 16, a
- * batch of 4, and at least 32 outputs take it too. Scratch mode is 0 none,
+ * outputs stay on fully connected. A batch of 16 or more takes the 1x1
+ * when otherwise eligible, with the worker on or off. Scratch
+ * mode is 0 none,
  * 1 a scratch argument of the required size, 2 one byte short, 3 only the
  * convolution setter, which the scratch batch call does not read. */
 static void fc_1x1_arm(int scratch_mode, void *scratch, int scratch_bytes,
@@ -1195,7 +1205,9 @@ void esp_nn_fully_connected_per_ch_s8_batch_1x1_test(void)
         { "m32_k64_n128",      32,  64, 128, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m4_k128_n192",       4, 128, 192, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1 },
         { "m4_k128_n200",       4, 128, 200, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1 },
-        { "short_m15_k15_n63", 15,  15,  63, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0 },
+        { "short_m15_k15_n63", 15,  15,  63, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0 },
+        { "short_m4_k8_n32",    4,   8,  32, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0 },
+        { "short_m3_k15_n63",   3,  15,  63, 128, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0 },
         { "m16_k128_n200",     16, 128, 200, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m64_k128_n256",     64, 128, 256, 128, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },
         { "m48_k160_n32",      48, 160,  32,   5, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1 },

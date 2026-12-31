@@ -41,8 +41,25 @@ extern "C" {
 #endif
 /* Batched FC, two or more rows. Separate from the batch-1 floor above.
  * At 32 outputs and above, the measured splits win on internal RAM.
- * One P4 shape does not: 3x96x32 at filter offset 0. */
+ * Two P4 shapes do not: 3x96x32 at filter offset 0, and 4x8x32. */
 #define ESP_NN_FC_BATCH_DUAL_MIN_OUT 32
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+/* P4 batched split row floor. A row of 16 or longer may split from a
+ * batch of 2. From a batch of 4, a row of 8 to 15 may split too. Batch 2
+ * and 3 keep the row floor of 16. Rows shorter than 8 stay on one core. */
+#define ESP_NN_FC_BATCH_DUAL_MIN_ROW 16
+#define ESP_NN_FC_BATCH_DUAL_SHORT_MIN_ROW 8
+#define ESP_NN_FC_BATCH_DUAL_SHORT_MIN_BATCH 4
+
+static inline __attribute__((always_inline)) int esp_nn_fc_p4_batch_dual_row_ok(uint16_t row_len, int32_t batches)
+{
+    if (row_len >= ESP_NN_FC_BATCH_DUAL_MIN_ROW) {
+        return 1;
+    }
+    return batches >= ESP_NN_FC_BATCH_DUAL_SHORT_MIN_BATCH &&
+            row_len >= ESP_NN_FC_BATCH_DUAL_SHORT_MIN_ROW;
+}
+#endif
 
 #if ESP_NN_DUAL_CORE_SUPPORTED
 /* Caller already passed the floor. Claims the worker and splits, or runs
