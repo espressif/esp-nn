@@ -214,8 +214,8 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
  */
 #define CONV_VRQ_HALF \
         "esp.vld.128.ip  q0, x30, 16         \n\t" \
-        "esp.vld.128.ip  q1, x30, 16         \n\t" \
         "esp.vldbc.32.ip q4, x31, 4          \n\t" \
+        "esp.vld.128.ip  q1, x30, 16         \n\t" \
         "esp.vadd.s32    q0, q0, q4          \n\t" \
         "esp.vadd.s32    q1, q1, q4          \n\t" \
         CONV_VRQ_LD16("q4")                        \
@@ -243,6 +243,108 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
         "esp.vunzip.8    q1, q0              \n\t" \
         "esp.vst.l.64.ip q1, x26, 8          \n\t"
 
+/* Loop body of esp_nn_conv_vrq_tile8: the two halves one after the other. */
+#define CONV_VRQ_BODY_SEQ \
+        CONV_VRQ_HALF \
+        CONV_VRQ_HALF \
+        "addi   x31, x31, 12                 \n\t" \
+        "addi   %[n], %[n], -1               \n\t"
+
+/* Loop body of esp_nn_conv_vrq_tile8: two CONV_VRQ_HALF passes, the second
+ * with q0/q1 and q2/q3 swapped, so the first pass's srcmb, vsat, vunzip and
+ * store chain overlaps the second pass's loads, and the second pass's chain
+ * overlaps the loop counters. */
+#define CONV_VRQ_BODY_PAIR \
+        "esp.vld.128.ip  q0, x30, 16          \n\t" \
+        "esp.vldbc.32.ip q4, x31, 4           \n\t" \
+        "esp.vld.128.ip  q1, x30, 16          \n\t" \
+        "esp.vadd.s32    q0, q0, q4           \n\t" \
+        "esp.vadd.s32    q1, q1, q4           \n\t" \
+        CONV_VRQ_LD16("q4")                         \
+        "esp.vunzip.16   q0, q1               \n\t" \
+        CONV_VRQ_LD16("q5")                         \
+        "esp.vcmp.lt.s16 q2, q0, q7           \n\t" \
+        "esp.zero.qacc                        \n\t" \
+        "esp.vsub.s16    q3, q1, q2           \n\t" \
+        "esp.vmulas.s16.qacc q0, q4           \n\t" \
+        "esp.vcmp.lt.s16 q2, q1, q7           \n\t" \
+        "esp.srcmb.s16.qacc q1, x29, 1        \n\t" \
+        "esp.vmulas.s16.qacc q3, q4           \n\t" \
+        "esp.vmulas.s16.qacc q0, q5           \n\t" \
+        CONV_VRQ_LD16("q4")                         \
+        "esp.vadd.s16    q3, q3, q3           \n\t" \
+        "esp.orq         q2, q2, q6           \n\t" \
+        "esp.vadd.s16    q3, q3, q3           \n\t" \
+        "esp.srcmb.s16.qacc q1, x28, 1        \n\t" \
+        "esp.vmulas.s16.qacc q3, q5           \n\t" \
+        CONV_VRQ_LD16_BACK("q0")                    \
+        "esp.vmulas.s16.qacc q2, q6           \n\t" \
+        "esp.vmulas.s16.qacc q4, q0           \n\t" \
+        "esp.srcmb.s16.qacc q1, x27, 1        \n\t" \
+        "esp.vld.128.ip  q2, x30, 16          \n\t" \
+        "esp.vsat.s16    q1, q1, x24, x25     \n\t" \
+        "esp.vldbc.32.ip q4, x31, 4           \n\t" \
+        "esp.vunzip.8    q1, q0               \n\t" \
+        "esp.vld.128.ip  q3, x30, 16          \n\t" \
+        "esp.vst.l.64.ip q1, x26, 8           \n\t" \
+        "esp.vadd.s32    q2, q2, q4           \n\t" \
+        "esp.vadd.s32    q3, q3, q4           \n\t" \
+        CONV_VRQ_LD16("q4")                         \
+        "esp.vunzip.16   q2, q3               \n\t" \
+        CONV_VRQ_LD16("q5")                         \
+        "esp.vcmp.lt.s16 q0, q2, q7           \n\t" \
+        "esp.zero.qacc                        \n\t" \
+        "esp.vsub.s16    q1, q3, q0           \n\t" \
+        "esp.vmulas.s16.qacc q2, q4           \n\t" \
+        "esp.vcmp.lt.s16 q0, q3, q7           \n\t" \
+        "esp.srcmb.s16.qacc q3, x29, 1        \n\t" \
+        "esp.vmulas.s16.qacc q1, q4           \n\t" \
+        "esp.vmulas.s16.qacc q2, q5           \n\t" \
+        CONV_VRQ_LD16("q4")                         \
+        "esp.vadd.s16    q1, q1, q1           \n\t" \
+        "esp.orq         q0, q0, q6           \n\t" \
+        "esp.vadd.s16    q1, q1, q1           \n\t" \
+        "esp.srcmb.s16.qacc q3, x28, 1        \n\t" \
+        "esp.vmulas.s16.qacc q1, q5           \n\t" \
+        CONV_VRQ_LD16_BACK("q2")                    \
+        "esp.vmulas.s16.qacc q0, q6           \n\t" \
+        "esp.vmulas.s16.qacc q4, q2           \n\t" \
+        "esp.srcmb.s16.qacc q3, x27, 1        \n\t" \
+        "addi   x31, x31, 12                  \n\t" \
+        "esp.vsat.s16    q3, q3, x24, x25     \n\t" \
+        "addi   %[n], %[n], -1               \n\t" \
+        "esp.vunzip.8    q3, q2               \n\t" \
+        "esp.vst.l.64.ip q3, x26, 8           \n\t"
+
+#define CONV_VRQ_TILE8_ASM(BODY) \
+    asm volatile ( \
+        "mv     x30, %[res]                  \n\t" \
+        "mv     x31, %[prm]                  \n\t" \
+        "mv     x26, %[tile]                 \n\t" \
+        "mv     x24, %[lo]                   \n\t" \
+        "mv     x25, %[hi]                   \n\t" \
+        "li     x28, 14                      \n\t" \
+        "li     x29, 16                      \n\t" \
+        CONV_VRQ_STEPS                             \
+        /* q7 = 0, q6 = int16 ones */ \
+        "esp.zero.q      q7                  \n\t" \
+        "esp.vcmp.eq.s16 q6, q7, q7          \n\t" \
+        "esp.vsub.s16    q6, q7, q6          \n\t" \
+        "1:                                  \n\t" \
+        /* x27 = rs + 1 = 1 - shift */ \
+        "lw     x27, 0(%[sp])                \n\t" \
+        "addi   %[sp], %[sp], 4              \n\t" \
+        "neg    x27, x27                     \n\t" \
+        "addi   x27, x27, 1                  \n\t" \
+        BODY \
+        "bnez   %[n], 1b                     \n\t" \
+        : [sp] "+r"(sp), [n] "+r"(n) \
+        : [res] "r"(res), [prm] "r"(prm), [tile] "r"(tile), \
+          [lo] "r"(act_min), [hi] "r"(act_max) \
+        : CONV_VRQ_CLOBBERS "x24", "x25", "x26", "x27", \
+          "x28", "x29", "x30", "x31", "memory" \
+    );
+
 /*
  * Requantizes the 8 channels of a tile at once, on PIE only: the int32
  * multiply runs as 16 x 16 bit products (see CONV_VRQ_HALF). Bit-exact with
@@ -250,45 +352,22 @@ static inline void esp_nn_conv_vrq_params(int32_t comb, int32_t mult,
  * each (8 x 64 bytes, already extracted from the QACC), prm their
  * constants (12 bytes each), shift their shifts. The fixed registers
  * and the q6/q7 constants are set once for the 8 rows. `tile` gets 8 rows
- * of 16 bytes. Clobbers q0-q7 and the QACC.
+ * of 16 bytes. Clobbers q0-q7 and the QACC. `pair` picks
+ * CONV_VRQ_BODY_PAIR over CONV_VRQ_BODY_SEQ.
  */
 static inline __attribute__((always_inline))
 void esp_nn_conv_vrq_tile8(const int32_t *res, const int32_t *prm,
                            const int32_t *shift, int32_t act_min,
-                           int32_t act_max, int8_t *tile)
+                           int32_t act_max, int8_t *tile,
+                           bool pair)
 {
     const int32_t *sp = shift;
     int32_t n = 8;
-    asm volatile (
-        "mv     x30, %[res]                  \n\t"
-        "mv     x31, %[prm]                  \n\t"
-        "mv     x26, %[tile]                 \n\t"
-        "mv     x24, %[lo]                   \n\t"
-        "mv     x25, %[hi]                   \n\t"
-        "li     x28, 14                      \n\t"
-        "li     x29, 16                      \n\t"
-        CONV_VRQ_STEPS
-        /* q7 = 0, q6 = int16 ones */
-        "esp.zero.q      q7                  \n\t"
-        "esp.vcmp.eq.s16 q6, q7, q7          \n\t"
-        "esp.vsub.s16    q6, q7, q6          \n\t"
-        "1:                                  \n\t"
-        /* x27 = rs + 1 = 1 - shift */
-        "lw     x27, 0(%[sp])                \n\t"
-        "addi   %[sp], %[sp], 4              \n\t"
-        "neg    x27, x27                     \n\t"
-        "addi   x27, x27, 1                  \n\t"
-        CONV_VRQ_HALF
-        CONV_VRQ_HALF
-        "addi   x31, x31, 12                 \n\t"
-        "addi   %[n], %[n], -1               \n\t"
-        "bnez   %[n], 1b                     \n\t"
-        : [sp] "+r"(sp), [n] "+r"(n)
-        : [res] "r"(res), [prm] "r"(prm), [tile] "r"(tile),
-          [lo] "r"(act_min), [hi] "r"(act_max)
-        : CONV_VRQ_CLOBBERS "x24", "x25", "x26", "x27",
-          "x28", "x29", "x30", "x31", "memory"
-    );
+    if (pair) {
+        CONV_VRQ_TILE8_ASM(CONV_VRQ_BODY_PAIR);
+    } else {
+        CONV_VRQ_TILE8_ASM(CONV_VRQ_BODY_SEQ);
+    }
 }
 
 /*

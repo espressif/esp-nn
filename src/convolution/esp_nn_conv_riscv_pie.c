@@ -849,8 +849,9 @@ static int32_t qacc16_vrq_long_tiles(const int8_t *t, const int8_t *filt_base,
             ESP_NN_QACC_EXTRACT_S32(acc8 + 16 * j);
             filt += count;
         }
+        /* The paired body measured slower on small 3x3 im2col maps. */
         esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min, act_max,
-                              tile);
+                              tile, false);
         esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
     }
     return oc;
@@ -902,7 +903,7 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
                 filt += count;
             }
             esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min,
-                                  act_max, tile);
+                                  act_max, tile, true);
             esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
             continue;
         }
