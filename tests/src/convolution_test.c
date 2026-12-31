@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 111; itr++) {
+    for (int itr = 0; itr < 113; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2519,6 +2519,19 @@ void esp_nn_conv_s8_test()
             in_wd = 7; in_ht = 7; in_channels = 320; out_channels = 448;
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
+            break;
+        /* 111-112: P4/S31 3x3 no-pad conv on the im2col batch with a filter
+         * larger than the L2 cache (128 KB in the test app): output
+         * channels run in panels, the pixel tail as a partial batch. */
+        case 111: // 13x13x128 to 11x11x160, 184 KB filter: tail of 9 pixels
+            in_wd = 13; in_ht = 13; in_channels = 128; out_channels = 160;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 112: // 21x21x128 to 10x10x136 stride 2, 153 KB filter: tail of 4
+            in_wd = 21; in_ht = 21; in_channels = 128; out_channels = 136;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
             break;
         default: // ch % 8 == 0
             in_wd = 8;

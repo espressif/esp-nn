@@ -1535,14 +1535,27 @@ static void esp_nn_conv_s8_im2col(
     if (window_len <= ESP_NN_IM2COL_BATCH_MAX_WINDOW) {
         const int32_t row_size = filter_wd * in_ch;
         int8_t *t = work;
-        /* A tail of fewer than 8 pixels costs less per pixel below. */
+        /* A filter larger than the L2 cache streams from memory once per
+         * batch, and once per pixel of a per-pixel tail. Then output
+         * channels run in panels of at most half the L2 cache, outermost:
+         * each batch is staged again per panel, but the filter is read once
+         * per layer. The tail runs as a partial batch inside the panels. */
+        const int32_t filter_bytes = window_len * out_ch;
+        int32_t oc_tile = out_ch;
         raster_end = total_pixels;
-        if ((total_pixels & 15) != 0 && (total_pixels & 15) < 8) {
+        if (filter_bytes > ESP_NN_PIE_L2_CACHE_BYTES && total_pixels > 16) {
+            const int32_t panels = (2 * filter_bytes + ESP_NN_PIE_L2_CACHE_BYTES - 1)
+                    / ESP_NN_PIE_L2_CACHE_BYTES;
+            oc_tile = (((out_ch + panels - 1) / panels) + 7) & ~7;
+        } else if ((total_pixels & 15) != 0 && (total_pixels & 15) < 8) {
+            /* A tail of fewer than 8 pixels costs less per pixel below. */
             raster_end = total_pixels & ~15;
         }
         /* The per-pixel window buffer is free here: it holds the pad row. */
         int8_t *pad_row = im2col_buf;
         memset(pad_row, pad_val, in_ch);
+        for (int32_t oc_base = 0; oc_base < out_ch; oc_base += oc_tile) {
+        const int32_t oc_end = min(oc_base + oc_tile, out_ch);
         for (int32_t pix = 0; pix < raster_end; pix += 16) {
             const int32_t lanes = min(16, raster_end - pix);
             /* Window origin of each lane; lanes past `lanes` repeat pixel
@@ -1626,12 +1639,13 @@ static void esp_nn_conv_s8_im2col(
                     }
                 }
             }
-            qacc16_run_channels(t, filter_data, window_len, 0, out_ch,
+            qacc16_run_channels(t, filter_data, window_len, oc_base, oc_end,
                                 filter_sum, bias, quant_data->mult,
                                 quant_data->shift,
                                 out_data + (int32_t)pix * out_ch, out_ch,
                                 out_offset, activation_min, activation_max,
                                 lanes, tab);
+        }
         }
     }
 
