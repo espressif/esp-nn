@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 116; itr++) {
+    for (int itr = 0; itr < 123; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2555,6 +2555,46 @@ void esp_nn_conv_s8_test()
             in_wd = 65; in_ht = 33; in_channels = 3; out_channels = 32;
             filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
             stride_wd = 2; stride_ht = 2;
+            break;
+        /* 116-118: P4/S31 long-run MAC (16+ tap groups) entered at the loop
+         * slots that cases 70-71 and 106-112 leave out */
+        case 116: // in_ch 272: 17 groups, 24 outputs
+            in_wd = 5; in_ht = 4; in_channels = 272; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 117: // in_ch 307: 19 groups and 3 tail taps, 21 outputs
+            in_wd = 6; in_ht = 3; in_channels = 307; out_channels = 21;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 118: // in_ch 336: 21 groups, 16 outputs
+            in_wd = 4; in_ht = 5; in_channels = 336; out_channels = 16;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 119-122: P4/S31 3x3 im2col batch with windows of 256 taps or more
+         * (the long-run MAC), entered at the loop slots that case 111 (in_ch
+         * 128) leaves out */
+        case 119: // in_ch 34: a 306-tap window, 19 groups
+            in_wd = 7; in_ht = 6; in_channels = 34; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 120: // in_ch 36: a 324-tap window, 20 groups
+            in_wd = 7; in_ht = 6; in_channels = 36; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 121: // in_ch 38: a 342-tap window, 21 groups
+            in_wd = 7; in_ht = 6; in_channels = 38; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 122: // in_ch 31: a 279-tap window, 17 groups
+            in_wd = 7; in_ht = 6; in_channels = 31; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
             break;
         default: // ch % 8 == 0
             in_wd = 8;

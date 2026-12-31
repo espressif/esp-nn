@@ -352,6 +352,228 @@ void qacc16_mac_continue(const int8_t *trans, const int8_t *filt, int32_t cnt)
 }
 
 /*
+ * qacc16_groups4_asm: qacc += the first 16 * g taps (g >= 1) on
+ * esp.vsmulas, with the lanes of each tap loaded 4 taps ahead (q0-q5 in
+ * turn) and the filter of the next group loaded mid-group into the other
+ * of q6/q7, so no load feeds the next instruction. Lane registers repeat
+ * every 3 groups and filter registers every 2, so the loop body is 6
+ * groups ("slots" 0-5). The groups before the last run in the loop,
+ * entered at the slot that makes them end at slot 5. The last group runs
+ * alone at slot 0 and loads nothing past its taps.
+ * Its own calling convention, so a caller in a register-heavy loop pays
+ * no ABI call: x30 = lanes, x31 = filter, x28 = entry slot, x29 = loop
+ * passes, return address in ra. Clobbers x27-x31, q0-q7 and the QACC.
+ * About 1.2 cycles per vsmulas, against 1.3 with lanes 2 ahead.
+ */
+__asm__ (
+    ".pushsection .text.qacc16_groups4_asm, \"ax\", @progbits\n"
+    ".balign 4\n"
+    /* Global and hidden, so a link-time optimized build that puts the
+     * callers in another partition still resolves the symbol. */
+    ".globl qacc16_groups4_asm\n"
+    ".hidden qacc16_groups4_asm\n"
+    ".type qacc16_groups4_asm, @function\n"
+    "qacc16_groups4_asm:\n"
+    "li     x27, 0\n"
+    "beq    x28, x27, 10f\n"
+    "li     x27, 1\n"
+    "beq    x28, x27, 11f\n"
+    "li     x27, 2\n"
+    "beq    x28, x27, 12f\n"
+    "li     x27, 3\n"
+    "beq    x28, x27, 13f\n"
+    "li     x27, 4\n"
+    "beq    x28, x27, 14f\n"
+    "li     x27, 5\n"
+    "beq    x28, x27, 15f\n"
+    "10:\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      20f\n"
+    "11:\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      21f\n"
+    "12:\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      22f\n"
+    "13:\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      23f\n"
+    "14:\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      24f\n"
+    "15:\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      25f\n"
+    "3:\n"
+    "20:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 15\n"
+    "21:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 15\n"
+    "22:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 15\n"
+    "23:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 15\n"
+    "24:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 15\n"
+    "25:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 15\n"
+    "addi   x29, x29, -1\n"
+    "bnez   x29, 3b\n"
+    "8:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 7\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 11\n"
+    "esp.vsmulas.s8.qacc q0, q7, 12\n"
+    "esp.vsmulas.s8.qacc q1, q7, 13\n"
+    "esp.vsmulas.s8.qacc q2, q7, 14\n"
+    "esp.vsmulas.s8.qacc q3, q7, 15\n"
+    "ret\n"
+    ".size qacc16_groups4_asm, . - qacc16_groups4_asm\n"
+    ".popsection\n"
+);
+
+/* Whole 16-tap groups from which the batch runners use qacc16_groups4_asm.
+ * Shorter runs lose more to the call and the loop entry than they gain. */
+#ifndef ESP_NN_QACC_GROUPS4_MIN
+#define ESP_NN_QACC_GROUPS4_MIN 16
+#endif
+
+/*
  * As qacc16_mac_continue, with whole groups of 16 taps on
  * esp.vsmulas.s8.qacc: one 16-byte filter load per group, then each tap
  * multiplies the 16 lanes by filter byte `sel` of that load while it loads
@@ -422,6 +644,34 @@ void qacc16_mac_sel(const int8_t *trans, const int8_t *filt, int32_t cnt)
     }
 }
 
+/* qacc16_mac_sel for runs of at least ESP_NN_QACC_GROUPS4_MIN groups:
+ * the groups in qacc16_groups4_asm, the tail taps in
+ * qacc16_mac_continue. The entry slot and the loop passes depend only on
+ * cnt, so they leave the channel loop. */
+static inline __attribute__((always_inline))
+void qacc16_mac_long(const int8_t *trans, const int8_t *filt, int32_t cnt)
+{
+    const int32_t groups = cnt >> 4;
+    const int32_t n = groups - 1;
+    const int32_t entry = (6 - n % 6) % 6;
+    const int32_t iters = (n + entry) / 6;
+    asm volatile (
+        "mv     x30, %[trans]                \n\t"
+        "mv     x31, %[flt]                  \n\t"
+        "mv     x28, %[entry]                \n\t"
+        "mv     x29, %[iters]                \n\t"
+        "call   qacc16_groups4_asm           \n\t"
+        :
+        : [trans] "r"(trans), [flt] "r"(filt), [entry] "r"(entry),
+          [iters] "r"(iters)
+        : "ra", "x27", "x28", "x29", "x30", "x31", "memory"
+    );
+    if (cnt & 15) {
+        qacc16_mac_continue(trans + 256 * groups, filt + 16 * groups,
+                            cnt & 15);
+    }
+}
+
 /* Fills tab[words * oc ..] with the fast-requant constants of each
  * channel and returns tab when every channel in [0, n_oc) takes the fast
  * requant, else NULL. words is 3, or 4 to add e1 = 1 - shift for the oc16
@@ -475,6 +725,9 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
                                 int32_t act_min, int32_t act_max,
                                 int32_t lanes, const int32_t *tab)
 {
+    /* Windows of ESP_NN_QACC_GROUPS4_MIN groups or more take the long-run
+     * MAC: one branch per channel, outside the tap loop. */
+    const bool long_run = count >= 16 * ESP_NN_QACC_GROUPS4_MIN;
     /* The MAC asm reads t and filt_base through pointers and has no memory
      * operands. Every store that staged t must land before it. */
     asm volatile ("" ::: "memory");
@@ -489,7 +742,11 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
         for (; oc + 8 <= oc_end; oc += 8) {
             for (int32_t j = 0; j < 8; j++, prm += 3) {
                 asm volatile ("esp.zero.qacc\n\t");
-                qacc16_mac_sel(t, filt, count);
+                if (long_run) {
+                    qacc16_mac_long(t, filt, count);
+                } else {
+                    qacc16_mac_sel(t, filt, count);
+                }
                 esp_nn_conv_requant_tile_row(results, prm,
                         1 - out_shift[oc + j], act_min, act_max,
                         tile + 16 * j);
@@ -503,7 +760,11 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
     const int32_t acc_bound = count * 128 * 128;
     for (; oc < oc_end; oc++) {
         asm volatile ("esp.zero.qacc\n\t");
-        qacc16_mac_sel(t, filt, count);
+        if (long_run) {
+                    qacc16_mac_long(t, filt, count);
+                } else {
+                    qacc16_mac_sel(t, filt, count);
+                }
         ESP_NN_QACC_EXTRACT_S32(results);
         if (tab) {
             esp_nn_conv_requant_lanes_fast(results, lanes, tab + 3 * oc,
@@ -549,6 +810,50 @@ static const int32_t *qacc16_vrq_table(const int32_t *filter_sum,
         }
     }
     return tab;
+}
+
+/*
+ * The full 8-channel tiles of qacc16_run_channels_vrq for runs of at least
+ * ESP_NN_QACC_GROUPS4_MIN tap groups, on qacc16_mac_long. It stops at the
+ * first tile with a marked channel, or when fewer than 8 channels remain,
+ * and returns that channel: the caller's loop runs the rest. A separate
+ * function, so the caller's loop for short runs has no call in it.
+ */
+__attribute__((noinline))
+static int32_t qacc16_vrq_long_tiles(const int8_t *t, const int8_t *filt_base,
+                                     int32_t count, int32_t oc_start,
+                                     int32_t oc_end, const int32_t *out_shift,
+                                     int8_t *out_base, int32_t out_stride,
+                                     int32_t act_min, int32_t act_max,
+                                     const int32_t *tab, bool mixed)
+{
+    asm volatile ("" ::: "memory");
+    const int8_t *filt = filt_base + oc_start * count;
+    int32_t acc8[8 * 16] __attribute__((aligned(16)));
+    int8_t tile[8 * 16] __attribute__((aligned(16)));
+    int32_t oc = oc_start;
+    for (; oc + 8 <= oc_end; oc += 8) {
+        const int32_t *prm = tab + 3 * oc;
+        if (mixed) {
+            bool marked = false;
+            for (int32_t j = 0; j < 8; j++) {
+                marked |= prm[3 * j] == INT32_MIN;
+            }
+            if (marked) {
+                break;
+            }
+        }
+        for (int32_t j = 0; j < 8; j++) {
+            asm volatile ("esp.zero.qacc\n\t");
+            qacc16_mac_long(t, filt, count);
+            ESP_NN_QACC_EXTRACT_S32(acc8 + 16 * j);
+            filt += count;
+        }
+        esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min, act_max,
+                              tile);
+        esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
+    }
+    return oc;
 }
 
 /*
@@ -622,6 +927,35 @@ static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
                 out_shift[oc], acc_bound, out_base + oc, out_stride,
                 out_offset, act_min, act_max);
         filt += count;
+    }
+}
+
+/* qacc16_run_channels_vrq for the 1x1 batch callers: runs of at least
+ * ESP_NN_QACC_GROUPS4_MIN tap groups take qacc16_vrq_long_tiles for their
+ * full tiles first. The branch sits outside the runner, so the runner's
+ * loop for short runs is unchanged. */
+static inline __attribute__((always_inline))
+void qacc16_run_channels_vrq_1x1(const int8_t *t, const int8_t *filt_base,
+                                 int32_t count, int32_t oc_start,
+                                 int32_t oc_end, const int32_t *filter_sum,
+                                 const int32_t *bias,
+                                 const int32_t *out_mult,
+                                 const int32_t *out_shift, int8_t *out_base,
+                                 int32_t out_stride, int32_t out_offset,
+                                 int32_t act_min, int32_t act_max,
+                                 const int32_t *tab, bool mixed)
+{
+    int32_t oc = oc_start;
+    if (count >= 16 * ESP_NN_QACC_GROUPS4_MIN) {
+        oc = qacc16_vrq_long_tiles(t, filt_base, count, oc_start, oc_end,
+                                   out_shift, out_base, out_stride, act_min,
+                                   act_max, tab, mixed);
+    }
+    if (oc < oc_end) {
+        qacc16_run_channels_vrq(t, filt_base, count, oc, oc_end, filter_sum,
+                                bias, out_mult, out_shift, out_base,
+                                out_stride, out_offset, act_min, act_max,
+                                tab, mixed);
     }
 }
 
@@ -785,7 +1119,7 @@ static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
     for (int32_t oc_base = 0; oc_base < out_ch; oc_base += oc_tile) {
         const int32_t oc_end = min(oc_base + oc_tile, out_ch);
         for (int32_t b = 0; b < batches; b++) {
-            qacc16_run_channels_vrq(staging + b * batch_bytes, filter,
+            qacc16_run_channels_vrq_1x1(staging + b * batch_bytes, filter,
                                     in_ch, oc_base, oc_end, filter_sum, bias,
                                     quant_data->mult, quant_data->shift,
                                     out + b * 16 * out_ch, out_ch,
@@ -968,7 +1302,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                 for (int32_t oc_base = 0; oc_base < out_channels;
                         oc_base += oc_tile) {
                     const int32_t oc_end = min(oc_base + oc_tile, out_channels);
-                    qacc16_run_channels_vrq(transposed, filter_data,
+                    qacc16_run_channels_vrq_1x1(transposed, filter_data,
                                             in_channels, oc_base, oc_end,
                                             filter_sum, bias,
                                             quant_data->mult,
