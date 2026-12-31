@@ -571,6 +571,67 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
     }
 }
 
+/*
+ * Small maps whose filter spans several output-channel panels. The batched
+ * path below sweeps every panel once per 16-pixel batch, and the pixel tail
+ * once more, so a filter larger than the L2 cache streams from memory once
+ * per batch. Here every full batch is staged once (staging holds them all),
+ * then each panel runs over all batches and the tail while its filter rows
+ * are in cache: the filter is read once per layer. The arithmetic per
+ * output is unchanged, so the result is bit-identical.
+ */
+#ifdef CONFIG_CACHE_L2_CACHE_SIZE
+#define ESP_NN_PIE_L2_CACHE_BYTES CONFIG_CACHE_L2_CACHE_SIZE
+#else
+#define ESP_NN_PIE_L2_CACHE_BYTES (128 * 1024)
+#endif
+
+__attribute__((noinline))
+static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
+                                 int32_t in_ch, int32_t out_ch,
+                                 int32_t total_pixels, int32_t oc_tile,
+                                 const int32_t *filter_sum,
+                                 const int32_t *bias,
+                                 const quant_data_t *quant_data,
+                                 int8_t *out, int32_t out_offset,
+                                 int32_t act_min, int32_t act_max,
+                                 const int32_t *tab, int8_t *staging)
+{
+    const int32_t batches = total_pixels >> 4;
+    const int32_t batch_bytes = 16 * in_ch;
+    for (int32_t b = 0; b < batches; b++) {
+        conv_1x1_stage16(input + b * batch_bytes, in_ch,
+                         staging + b * batch_bytes);
+    }
+    for (int32_t oc_base = 0; oc_base < out_ch; oc_base += oc_tile) {
+        const int32_t oc_end = min(oc_base + oc_tile, out_ch);
+        for (int32_t b = 0; b < batches; b++) {
+            qacc16_run_channels(staging + b * batch_bytes, filter, in_ch,
+                                oc_base, oc_end, filter_sum, bias,
+                                quant_data->mult, quant_data->shift,
+                                out + b * 16 * out_ch, out_ch, out_offset,
+                                act_min, act_max, 16, tab);
+        }
+        /* Pixel tail (< 16): one dot per output, as the per-pixel path. */
+        for (int32_t pix = batches * 16; pix < total_pixels; pix++) {
+            const int8_t *in_pix = input + pix * in_ch;
+            for (int32_t oc = oc_base; oc < oc_end; oc++) {
+                int32_t result = pie_dot_s8(in_pix, filter + oc * in_ch, in_ch)
+                        + filter_sum[oc];
+                if (bias) {
+                    result += bias[oc];
+                }
+                result = esp_nn_requantize(result, quant_data->mult[oc],
+                                           quant_data->shift[oc]);
+                result += out_offset;
+                result = max(result, act_min);
+                result = min(result, act_max);
+                out[pix * out_ch + oc] = (int8_t) result;
+            }
+        }
+    }
+}
+
 __attribute__ ((noinline))
 static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                const int8_t *input_data,
@@ -693,6 +754,26 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                     in_channels, out_offset, filter_sum + out_channels);
             int8_t *transposed = (int8_t *)(((uintptr_t)((int8_t *)scratch
                     + out_channels * 16 + 15)) & ~(uintptr_t)15);
+            /* A filter larger than the L2 cache streams from memory once
+             * per batch below, and once more for the pixel tail. With two
+             * or more such passes, and all the staging
+             * within the getter's filter_scratch (in_ch rounded to 8,
+             * times out_ch, plus the alignment margin), stage once and
+             * sweep each panel over all batches instead. Below the L2
+             * size the filter stays cached and the loop below is as fast. */
+            const int32_t staging_end = (int32_t)(transposed - (int8_t *)scratch)
+                    + batched * in_channels;
+            const int32_t scratch_floor = ((in_channels + 7) & ~7) * out_channels + 32;
+            const int32_t filter_passes = batched / 16 + (batched < total_pixels);
+            if (filter_bytes > ESP_NN_PIE_L2_CACHE_BYTES && filter_passes >= 2 &&
+                    staging_end <= scratch_floor) {
+                conv_1x1_panel_major(input_data, filter_data, in_channels,
+                                     out_channels, total_pixels, oc_tile,
+                                     filter_sum, bias, quant_data, out_data,
+                                     out_offset, activation_min,
+                                     activation_max, tab, transposed);
+                return;
+            }
             for (int32_t pix = 0; pix < batched; pix += 16) {
                 int8_t *out_batch = out_data + pix * out_channels;
                 /* Staged once per batch, then used by every panel. */

@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 106; itr++) {
+    for (int itr = 0; itr < 108; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2487,6 +2487,18 @@ void esp_nn_conv_s8_test()
         case 105: // 3x3 pad 1 (clipped windows), 5 output channels (4 + 1), bias == NULL
             in_wd = 7; in_ht = 7; in_channels = 3; out_channels = 5;
             filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 106-107: P4/S31 1x1 with a filter larger than the L2 cache (128 KB
+         * in the test app): each panel runs over all staged batches. */
+        case 106: // 7x7, 140 KB filter: batches and a pixel tail on each half
+            in_wd = 7; in_ht = 7; in_channels = 320; out_channels = 448;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 107: // 8x8, 144 KB filter: two full batches on each half, no tail
+            in_wd = 8; in_ht = 8; in_channels = 256; out_channels = 576;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
             break;
         default: // ch % 8 == 0
