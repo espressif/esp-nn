@@ -355,9 +355,10 @@ void esp_nn_fc_batch_s8_riscv_pie(const int8_t *input_data,
  * weight-stationary order: its own channels outer, every batch inner, so
  * each filter row stays on one core. A nonzero filter offset calls the
  * per-row kernel on that same channel slice, once per batch. A single
- * batch, fewer than ESP_NN_FC_BATCH_DUAL_MIN_OUT outputs, a row shorter
- * than 16, or a worker that will not take the job stays on the
- * single-core batch kernel. */
+ * batch, fewer than ESP_NN_FC_BATCH_DUAL_MIN_OUT outputs, a row the
+ * split declines, or a worker that will not take the job stays on the
+ * single-core batch kernel. A row of 16 or longer may split from a
+ * batch of 2. From a batch of 4, a row of 8 to 15 may split too. */
 typedef struct {
     const int8_t *input;
     const int8_t *filter;
@@ -493,7 +494,7 @@ __attribute__((always_inline)) static inline bool fc_batch_dual_eligible(
         uint16_t row_len, uint16_t out_channels, int32_t batches)
 {
     return batches >= 2 && out_channels >= ESP_NN_FC_BATCH_DUAL_MIN_OUT &&
-            row_len >= 16;
+            esp_nn_fc_p4_batch_dual_row_ok(row_len, batches);
 }
 #endif /* P4 dual-core batch N-split */
 

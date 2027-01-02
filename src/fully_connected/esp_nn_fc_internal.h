@@ -53,23 +53,20 @@ enum {
 /* ESP32-P4 floors. A row shorter than 8 or fewer than 4 outputs stay off
  * this path. On one core the 1x1 wins from a batch of 16: that is one
  * 16-pixel batch of the PIE 1x1, and smaller batches lose to the
- * weight-stationary fully connected kernel. With the worker active the
- * same batch of 16 holds when the row is at least 16, because below that
- * batch the two-core fully connected split is faster. A shorter row never
- * takes that split, so a batch of 4 with at least 32 outputs stays on the
- * 1x1. Long rows checked on a rev v3.2 board at 400 MHz; the short-row
- * case on a rev v3.1 board at 400 MHz.
+ * weight-stationary fully connected kernel. With the worker active, the
+ * same minimum batch of 16 applies. Below that batch the two-core fully
+ * connected split is faster, including a row of 8 to 15 from a batch of
+ * 4 when there are at least 32 outputs. Long rows checked on a rev v3.2
+ * board at 400 MHz; the short-row split on rev v3.2 and rev v1.3.
  *
  * ESP32-S31 uses the same PIE kernels and these floors. It was not swept:
  * no S31 board was available. The P4 numbers are the starting point, and a
  * sweep there is the right next check. A floor that does not match the S31
  * only selects the other kernel. The output is the same, and the call can
- * be slower than that other kernel. */
+ * be slower than that other kernel. S31 cannot split, so a short row below
+ * a batch of 16 stays on the one-core fully connected kernel. */
 enum {
     ESP_NN_FC_P4_MIN_BATCH = 16,
-    ESP_NN_FC_P4_DUAL_MIN_BATCH = 4,
-    ESP_NN_FC_P4_DUAL_MIN_OUT = 32,
-    ESP_NN_FC_P4_DUAL_MAX_ROW = 16,
     ESP_NN_FC_P4_MIN_ROW = 8,
     ESP_NN_FC_P4_MIN_OUT = 4,
 };
@@ -107,12 +104,8 @@ static inline int esp_nn_fc_conv_shape_wins(int32_t batches, uint16_t row_len,
     if (row_len < ESP_NN_FC_P4_MIN_ROW || out_channels < ESP_NN_FC_P4_MIN_OUT) {
         return 0;
     }
-    if (batches >= ESP_NN_FC_P4_MIN_BATCH) {
-        return 1;
-    }
-    return dual && batches >= ESP_NN_FC_P4_DUAL_MIN_BATCH &&
-            out_channels >= ESP_NN_FC_P4_DUAL_MIN_OUT &&
-            row_len < ESP_NN_FC_P4_DUAL_MAX_ROW;
+    (void) dual;
+    return batches >= ESP_NN_FC_P4_MIN_BATCH;
 #endif
 }
 

@@ -86,9 +86,8 @@ static int fc_scratch_fits(int bytes, const void *scratch, size_t scratch_size)
  * On S3, batch 1 and 2 require that multiple of 8 as well. A live worker
  * is also required, and the convolution can still decline the split and
  * finish on one core. On P4 and S31 a row shorter than 8 or fewer than 4
- * outputs stay on fully connected. Otherwise a batch of 16 takes the 1x1.
- * With the worker active, a row of at least 16 uses that same batch of 16.
- * A shorter row, a batch of 4, and at least 32 outputs take the 1x1 too. */
+ * outputs stay on fully connected. A batch of 16 or more takes the 1x1
+ * when otherwise eligible, with the worker on or off. */
 int esp_nn_fc_per_ch_s8_batch_via_conv(const int8_t *input_data,
                                     const int32_t input_offset,
                                     const uint16_t row_len,

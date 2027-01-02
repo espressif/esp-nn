@@ -29,6 +29,10 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 - ESP32-P4: `CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE` is at least 3072, as the worker peaks at about 2.3 KB. Values of 2048 to 3071 in an `sdkconfig` no longer apply.
 - ESP32-P4 and ESP32-S31: the task that calls `esp_nn_conv_s8` needs about 700 more bytes of stack for 1x1 and 3x3 im2col layers, for the requantization's accumulators.
 
+### Changed
+
+- ESP32-P4: with the dual-core worker active, batched fully connected splits a row of 8 to 15 from a batch of 4 when there are at least 32 outputs. Those shapes no longer take the 1x1 convolution. Batch 2 and 3 keep the row floor of 16. A batch of 16 or more still takes the 1x1 when otherwise eligible.
+
 ### Fixed
 
 - Build outside ESP-IDF: `esp_memory_utils.h` and `soc/soc.h` are included only when `ESP_PLATFORM` is defined (#78, #81).
