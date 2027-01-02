@@ -61,6 +61,12 @@
 #include "esp_nn_conv_oc16_riscv_pie.h"
 #include <esp_nn_multicore.h>
 
+/* The 1x1 scratch getter counts the split parts only where it expects a
+ * worker. Keep its condition in step with the worker's own. */
+#if ESP_NN_DUAL_CORE_SUPPORTED && !ESP_NN_PIE_WORKER_POSSIBLE
+#error "the 1x1 scratch getter does not count the dual-core worker"
+#endif
+
 void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                               const int8_t *input,
                               const data_dims_t *filter_dims,
@@ -351,6 +357,327 @@ void qacc16_mac_continue(const int8_t *trans, const int8_t *filt, int32_t cnt)
     );
 }
 
+/*
+ * qacc16_groups4_asm: qacc += the first 16 * g taps (g >= 1) on
+ * esp.vsmulas, with the lanes of each tap loaded 4 taps ahead (q0-q5 in
+ * turn) and the filter of the next group loaded mid-group into the other
+ * of q6/q7, so no load feeds the next instruction. Lane registers repeat
+ * every 3 groups and filter registers every 2, so the loop body is 6
+ * groups ("slots" 0-5). The groups before the last run in the loop,
+ * entered at the slot that makes them end at slot 5. The last group runs
+ * alone at slot 0 and loads nothing past its taps.
+ * Its own calling convention, so a caller in a register-heavy loop pays
+ * no ABI call: x30 = lanes, x31 = filter, x28 = entry slot, x29 = loop
+ * passes, return address in ra. Clobbers x27-x31, q0-q7 and the QACC.
+ * About 1.2 cycles per vsmulas, against 1.3 with lanes 2 ahead.
+ */
+__asm__ (
+    ".pushsection .text.qacc16_groups4_asm, \"ax\", @progbits\n"
+    ".balign 4\n"
+    /* Global and hidden, so a link-time optimized build that puts the
+     * callers in another partition still resolves the symbol. */
+    ".globl qacc16_groups4_asm\n"
+    ".hidden qacc16_groups4_asm\n"
+    ".type qacc16_groups4_asm, @function\n"
+    "qacc16_groups4_asm:\n"
+    "li     x27, 0\n"
+    "beq    x28, x27, 10f\n"
+    "li     x27, 1\n"
+    "beq    x28, x27, 11f\n"
+    "li     x27, 2\n"
+    "beq    x28, x27, 12f\n"
+    "li     x27, 3\n"
+    "beq    x28, x27, 13f\n"
+    "li     x27, 4\n"
+    "beq    x28, x27, 14f\n"
+    "li     x27, 5\n"
+    "beq    x28, x27, 15f\n"
+    "10:\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      20f\n"
+    "11:\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      21f\n"
+    "12:\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      22f\n"
+    "13:\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      23f\n"
+    "14:\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q0, x30, 16\n"
+    "esp.vld.128.ip  q1, x30, 16\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      24f\n"
+    "15:\n"
+    "esp.vld.128.ip  q2, x30, 16\n"
+    "esp.vld.128.ip  q3, x30, 16\n"
+    "esp.vld.128.ip  q4, x30, 16\n"
+    "esp.vld.128.ip  q5, x30, 16\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "beqz   x29, 8f\n"
+    "j      25f\n"
+    "3:\n"
+    "20:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 15\n"
+    "21:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 15\n"
+    "22:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 15\n"
+    "23:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 15\n"
+    "24:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 7\n"
+    "esp.vld.128.ip  q6, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 15\n"
+    "25:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 7\n"
+    "esp.vld.128.ip  q7, x31, 16\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q6, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q6, 11\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q6, 12\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q6, 13\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q6, 14\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q6, 15\n"
+    "addi   x29, x29, -1\n"
+    "bnez   x29, 3b\n"
+    "8:\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 0\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 1\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 4\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 5\n"
+    "esp.vsmulas.s8.qacc.ld.incp q4, x30, q0, q7, 6\n"
+    "esp.vsmulas.s8.qacc.ld.incp q5, x30, q1, q7, 7\n"
+    "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 8\n"
+    "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 9\n"
+    "esp.vsmulas.s8.qacc.ld.incp q2, x30, q4, q7, 10\n"
+    "esp.vsmulas.s8.qacc.ld.incp q3, x30, q5, q7, 11\n"
+    "esp.vsmulas.s8.qacc q0, q7, 12\n"
+    "esp.vsmulas.s8.qacc q1, q7, 13\n"
+    "esp.vsmulas.s8.qacc q2, q7, 14\n"
+    "esp.vsmulas.s8.qacc q3, q7, 15\n"
+    "ret\n"
+    ".size qacc16_groups4_asm, . - qacc16_groups4_asm\n"
+    ".popsection\n"
+);
+
+/* Whole 16-tap groups from which the batch runners use qacc16_groups4_asm.
+ * Shorter runs lose more to the call and the loop entry than they gain. */
+#ifndef ESP_NN_QACC_GROUPS4_MIN
+#define ESP_NN_QACC_GROUPS4_MIN 16
+#endif
+
+/*
+ * As qacc16_mac_continue, with whole groups of 16 taps on
+ * esp.vsmulas.s8.qacc: one 16-byte filter load per group, then each tap
+ * multiplies the 16 lanes by filter byte `sel` of that load while it loads
+ * the lanes of the tap two ahead (q0-q3 in turn). That is 17 instructions
+ * per 16 taps, against 32 with a broadcast load per tap. The filter load
+ * may be unaligned (ESP_NN_PIE_ENABLE). The last group does not load past
+ * its taps. Taps past the last group run in qacc16_mac_continue.
+ * Integer sums in another order: the result is bit-identical.
+ */
+static inline __attribute__((always_inline))
+void qacc16_mac_sel(const int8_t *trans, const int8_t *filt, int32_t cnt)
+{
+    const int32_t groups = cnt >> 4;
+    if (groups) {
+        asm volatile (
+        "mv     x30, %[trans]                \n\t"
+        "mv     x31, %[flt]                  \n\t"
+        "addi   t4, %[g], -1                 \n\t"
+        "esp.vld.128.ip  q0, x30, 16         \n\t"
+        "esp.vld.128.ip  q1, x30, 16         \n\t"
+        "beqz   t4, 2f                       \n\t"
+        "1:                                  \n\t"
+        "esp.vld.128.ip  q7, x31, 16         \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 0 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 1 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 4 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 5 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 8 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 9 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 12 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 13 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 14 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 15 \n\t"
+        "addi   t4, t4, -1                   \n\t"
+        "bnez   t4, 1b                       \n\t"
+        "2:                                  \n\t"
+        "esp.vld.128.ip  q7, x31, 16         \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 0 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 1 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 2 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 3 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 4 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 5 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 6 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 7 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 8 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 9 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q0, x30, q2, q7, 10 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q1, x30, q3, q7, 11 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q2, x30, q0, q7, 12 \n\t"
+        "esp.vsmulas.s8.qacc.ld.incp q3, x30, q1, q7, 13 \n\t"
+        "esp.vsmulas.s8.qacc q2, q7, 14           \n\t"
+        "esp.vsmulas.s8.qacc q3, q7, 15           \n\t"
+        :
+        : [trans] "r"(trans), [flt] "r"(filt), [g] "r"(groups)
+        : "x30", "x31", "t4", "memory"
+        );
+    }
+    if (cnt & 15) {
+        qacc16_mac_continue(trans + 256 * groups, filt + 16 * groups,
+                            cnt & 15);
+    }
+}
+
+/* qacc16_mac_sel for runs of at least ESP_NN_QACC_GROUPS4_MIN groups:
+ * the groups in qacc16_groups4_asm, the tail taps in
+ * qacc16_mac_continue. The entry slot and the loop passes depend only on
+ * cnt, so they leave the channel loop. */
+static inline __attribute__((always_inline))
+void qacc16_mac_long(const int8_t *trans, const int8_t *filt, int32_t cnt)
+{
+    const int32_t groups = cnt >> 4;
+    const int32_t n = groups - 1;
+    const int32_t entry = (6 - n % 6) % 6;
+    const int32_t iters = (n + entry) / 6;
+    asm volatile (
+        "mv     x30, %[trans]                \n\t"
+        "mv     x31, %[flt]                  \n\t"
+        "mv     x28, %[entry]                \n\t"
+        "mv     x29, %[iters]                \n\t"
+        "call   qacc16_groups4_asm           \n\t"
+        :
+        : [trans] "r"(trans), [flt] "r"(filt), [entry] "r"(entry),
+          [iters] "r"(iters)
+        : "ra", "x27", "x28", "x29", "x30", "x31", "memory"
+    );
+    if (cnt & 15) {
+        qacc16_mac_continue(trans + 256 * groups, filt + 16 * groups,
+                            cnt & 15);
+    }
+}
+
 /* Fills tab[words * oc ..] with the fast-requant constants of each
  * channel and returns tab when every channel in [0, n_oc) takes the fast
  * requant, else NULL. words is 3, or 4 to add e1 = 1 - shift for the oc16
@@ -378,22 +705,10 @@ const int32_t *qacc16_requant_table_w(const int32_t *filter_sum,
     return tab;
 }
 
-static const int32_t *qacc16_requant_table(const int32_t *filter_sum,
-                                           const int32_t *bias,
-                                           const int32_t *mult,
-                                           const int32_t *shift,
-                                           int32_t n_oc, int32_t count,
-                                           int32_t out_offset, int32_t *tab)
-{
-    return qacc16_requant_table_w(filter_sum, bias, mult, shift, n_oc,
-                                  count, out_offset, tab, 3);
-}
-
 /*
- * Runs output channels [oc_start, oc_end) of a 16-pixel channel-major
- * staging: one QACC pass per channel (dot length `count`), requantize,
- * scatter to out_base[pixel * out_stride + oc]. `tab` comes from
- * qacc16_requant_table (NULL: generic requant).
+ * Runs output channels [oc_start, oc_end) of a channel-major staging of
+ * `lanes` pixels: one QACC pass per channel (dot length `count`), requantize,
+ * scatter to out_base[pixel * out_stride + oc].
  */
 static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
                                 int32_t count, int32_t oc_start,
@@ -402,50 +717,219 @@ static void qacc16_run_channels(const int8_t *t, const int8_t *filt_base,
                                 const int32_t *out_shift, int8_t *out_base,
                                 int32_t out_stride, int32_t out_offset,
                                 int32_t act_min, int32_t act_max,
-                                int32_t lanes, const int32_t *tab)
+                                int32_t lanes)
 {
+    /* Windows of ESP_NN_QACC_GROUPS4_MIN groups or more take the long-run
+     * MAC: one branch per channel, outside the tap loop. */
+    const bool long_run = count >= 16 * ESP_NN_QACC_GROUPS4_MIN;
     /* The MAC asm reads t and filt_base through pointers and has no memory
      * operands. Every store that staged t must land before it. */
     asm volatile ("" ::: "memory");
     const int8_t *filt = filt_base + oc_start * count;
     int32_t results[16] __attribute__((aligned(16)));
     int32_t oc = oc_start;
-    if (tab && lanes == 16) {
-        /* Full batches: eight channels per tile, requantized on PIE and
-         * stored as one 8-byte row per pixel. */
-        int8_t tile[8 * 16] __attribute__((aligned(16)));
-        const int32_t *prm = tab + 3 * oc;
-        for (; oc + 8 <= oc_end; oc += 8) {
-            for (int32_t j = 0; j < 8; j++, prm += 3) {
-                asm volatile ("esp.zero.qacc\n\t");
-                qacc16_mac_continue(t, filt, count);
-                esp_nn_conv_requant_tile_row(results, prm,
-                        1 - out_shift[oc + j], act_min, act_max,
-                        tile + 16 * j);
-                filt += count;
-            }
-            esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
-        }
-    }
-    /* Channel tails and partial batches: one channel at a time, with
-     * strided byte stores. |in * filter| <= 128 * 128 per tap. */
+    /* One channel at a time, with strided byte stores.
+     * |in * filter| <= 128 * 128 per tap. */
     const int32_t acc_bound = count * 128 * 128;
     for (; oc < oc_end; oc++) {
         asm volatile ("esp.zero.qacc\n\t");
-        qacc16_mac_continue(t, filt, count);
-        ESP_NN_QACC_EXTRACT_S32(results);
-        if (tab) {
-            esp_nn_conv_requant_lanes_fast(results, lanes, tab + 3 * oc,
-                    out_shift[oc], out_base + oc, out_stride, act_min,
-                    act_max);
+        if (long_run) {
+            qacc16_mac_long(t, filt, count);
         } else {
-            const int32_t combined = filter_sum[oc] + (bias ? bias[oc] : 0);
-            esp_nn_conv_requant_lanes_pie(results, lanes, combined,
-                    out_mult[oc], out_shift[oc], acc_bound, out_base + oc,
-                    out_stride, out_offset, act_min, act_max);
+            qacc16_mac_sel(t, filt, count);
         }
+        ESP_NN_QACC_EXTRACT_S32(results);
+        const int32_t combined = filter_sum[oc] + (bias ? bias[oc] : 0);
+        esp_nn_conv_requant_lanes_pie(results, lanes, combined,
+                out_mult[oc], out_shift[oc], acc_bound, out_base + oc,
+                out_stride, out_offset, act_min, act_max);
         filt += count;
     }
+}
+
+/*
+ * The vector requant table of the 1x1 and 3x3 im2col batches:
+ * esp_nn_conv_vrq_params of each channel (12 bytes). A
+ * channel outside esp_nn_conv_vrq_ok (a dead channel's huge bias, say) is
+ * marked with comb = INT32_MIN, which a valid channel never has (|comb| <
+ * 2^26). *mixed tells whether any channel is marked. The PIE requant clamps
+ * in int16 and keeps the low byte, so an activation range outside int8
+ * marks every channel.
+ */
+static const int32_t *qacc16_vrq_table(const int32_t *filter_sum,
+                                       const int32_t *bias,
+                                       const int32_t *mult,
+                                       const int32_t *shift, int32_t n_oc,
+                                       int32_t count, int32_t out_offset,
+                                       int32_t act_min, int32_t act_max,
+                                       int32_t *tab, bool *mixed)
+{
+    const bool act_ok = act_min >= -128 && act_max <= 127;
+    *mixed = false;
+    for (int32_t oc = 0; oc < n_oc; oc++) {
+        const int32_t comb = filter_sum[oc] + (bias ? bias[oc] : 0);
+        if (act_ok && esp_nn_conv_vrq_ok(comb, mult[oc], shift[oc], count,
+                                         out_offset)) {
+            esp_nn_conv_vrq_params(comb, mult[oc], shift[oc], out_offset,
+                                   tab + 3 * oc);
+        } else {
+            tab[3 * oc] = INT32_MIN;
+            *mixed = true;
+        }
+    }
+    return tab;
+}
+
+/*
+ * The 1x1 form of qacc16_run_channels, 16 lanes: full 8-channel tiles are
+ * requantized on PIE by esp_nn_conv_vrq_tile8 (no scalar multiply) and
+ * stored as one 8-byte row per pixel. A tile with a marked channel, and
+ * the channel tail, run one channel at a time with the scalar requant.
+ */
+/* long_run is a literal in each wrapper below, so the 1x1 runner keeps a
+ * MAC loop with no run-length branch. */
+#define QACC16_MAC_RUN(t, filt, count) do { \
+        if (long_run) { \
+            qacc16_mac_long(t, filt, count); \
+        } else { \
+            qacc16_mac_sel(t, filt, count); \
+        } \
+    } while (0)
+
+static inline __attribute__((always_inline))
+void qacc16_run_channels_vrq_impl(const int8_t *t, const int8_t *filt_base,
+                                    int32_t count, int32_t oc_start,
+                                    int32_t oc_end, const int32_t *filter_sum,
+                                    const int32_t *bias,
+                                    const int32_t *out_mult,
+                                    const int32_t *out_shift,
+                                    int8_t *out_base, int32_t out_stride,
+                                    int32_t out_offset, int32_t act_min,
+                                    int32_t act_max, const int32_t *tab,
+                                    bool mixed, bool long_run)
+{
+    /* The MAC asm reads t and filt_base through pointers and has no memory
+     * operands. Every store that staged t must land before it. */
+    asm volatile ("" ::: "memory");
+    const int8_t *filt = filt_base + oc_start * count;
+    /* The 16 lanes of the 8 channels of a tile; the first 16 also serve
+     * the one-channel paths. */
+    int32_t acc8[8 * 16] __attribute__((aligned(16)));
+    int32_t *results = acc8;
+    int8_t tile[8 * 16] __attribute__((aligned(16)));
+    const int32_t acc_bound = count * 128 * 128;
+    int32_t oc = oc_start;
+    for (; oc + 8 <= oc_end; oc += 8) {
+        const int32_t *prm = tab + 3 * oc;
+        bool marked = false;
+        if (mixed) {
+            for (int32_t j = 0; j < 8; j++) {
+                marked |= prm[3 * j] == INT32_MIN;
+            }
+        }
+        if (!marked) {
+            /* MAC the 8 channels, then requantize them in one call that
+             * sets its constants once. */
+            for (int32_t j = 0; j < 8; j++) {
+                asm volatile ("esp.zero.qacc\n\t");
+                QACC16_MAC_RUN(t, filt, count);
+                ESP_NN_QACC_EXTRACT_S32(acc8 + 16 * j);
+                filt += count;
+            }
+            esp_nn_conv_vrq_tile8(acc8, prm, out_shift + oc, act_min,
+                                  act_max, tile);
+            esp_nn_conv_tile8x16_store(tile, out_base + oc, out_stride);
+            continue;
+        }
+        for (int32_t j = 0; j < 8; j++) {
+            asm volatile ("esp.zero.qacc\n\t");
+            QACC16_MAC_RUN(t, filt, count);
+            ESP_NN_QACC_EXTRACT_S32(results);
+            const int32_t c = oc + j;
+            const int32_t comb = filter_sum[c] + (bias ? bias[c] : 0);
+            esp_nn_conv_requant_lanes_pie(results, 16, comb, out_mult[c],
+                    out_shift[c], acc_bound, out_base + c, out_stride,
+                    out_offset, act_min, act_max);
+            filt += count;
+        }
+    }
+    for (; oc < oc_end; oc++) {
+        asm volatile ("esp.zero.qacc\n\t");
+        QACC16_MAC_RUN(t, filt, count);
+        ESP_NN_QACC_EXTRACT_S32(results);
+        const int32_t comb = filter_sum[oc] + (bias ? bias[oc] : 0);
+        esp_nn_conv_requant_lanes_pie(results, 16, comb, out_mult[oc],
+                out_shift[oc], acc_bound, out_base + oc, out_stride,
+                out_offset, act_min, act_max);
+        filt += count;
+    }
+}
+
+static void qacc16_run_channels_vrq(const int8_t *t, const int8_t *filt_base,
+                                    int32_t count, int32_t oc_start,
+                                    int32_t oc_end, const int32_t *filter_sum,
+                                    const int32_t *bias,
+                                    const int32_t *out_mult,
+                                    const int32_t *out_shift,
+                                    int8_t *out_base, int32_t out_stride,
+                                    int32_t out_offset, int32_t act_min,
+                                    int32_t act_max, const int32_t *tab,
+                                    bool mixed)
+{
+    qacc16_run_channels_vrq_impl(t, filt_base, count, oc_start, oc_end,
+                                 filter_sum, bias, out_mult, out_shift,
+                                 out_base, out_stride, out_offset, act_min,
+                                 act_max, tab, mixed, false);
+}
+
+/* For im2col windows of ESP_NN_QACC_GROUPS4_MIN groups or more: the
+ * long-run MAC, as qacc16_run_channels uses. */
+static void qacc16_run_channels_vrq_long(const int8_t *t,
+                                         const int8_t *filt_base,
+                                         int32_t count, int32_t oc_start,
+                                         int32_t oc_end,
+                                         const int32_t *filter_sum,
+                                         const int32_t *bias,
+                                         const int32_t *out_mult,
+                                         const int32_t *out_shift,
+                                         int8_t *out_base, int32_t out_stride,
+                                         int32_t out_offset, int32_t act_min,
+                                         int32_t act_max, const int32_t *tab,
+                                         bool mixed)
+{
+    qacc16_run_channels_vrq_impl(t, filt_base, count, oc_start, oc_end,
+                                 filter_sum, bias, out_mult, out_shift,
+                                 out_base, out_stride, out_offset, act_min,
+                                 act_max, tab, mixed, true);
+}
+
+/* qacc16_run_channels_vrq for the 1x1 batch callers: runs of at least
+ * ESP_NN_QACC_GROUPS4_MIN tap groups take the long-run MAC. The branch sits
+ * outside the runner, so the runner's loop for short runs is unchanged. */
+static inline __attribute__((always_inline))
+void qacc16_run_channels_vrq_1x1(const int8_t *t, const int8_t *filt_base,
+                                 int32_t count, int32_t oc_start,
+                                 int32_t oc_end, const int32_t *filter_sum,
+                                 const int32_t *bias,
+                                 const int32_t *out_mult,
+                                 const int32_t *out_shift, int8_t *out_base,
+                                 int32_t out_stride, int32_t out_offset,
+                                 int32_t act_min, int32_t act_max,
+                                 const int32_t *tab, bool mixed)
+{
+    if (oc_start >= oc_end) {
+        return;
+    }
+    if (count >= 16 * ESP_NN_QACC_GROUPS4_MIN) {
+        qacc16_run_channels_vrq_long(t, filt_base, count, oc_start, oc_end,
+                                     filter_sum, bias, out_mult, out_shift,
+                                     out_base, out_stride, out_offset,
+                                     act_min, act_max, tab, mixed);
+        return;
+    }
+    qacc16_run_channels_vrq(t, filt_base, count, oc_start, oc_end, filter_sum,
+                            bias, out_mult, out_shift, out_base, out_stride,
+                            out_offset, act_min, act_max, tab, mixed);
 }
 
 static void im2col_stage_lanes16(const int8_t *const *bases, int32_t off,
@@ -477,15 +961,18 @@ __attribute__((noinline))
 static void conv_1x1_batch16(const int8_t *input, const int8_t *filter_data,
                              const int32_t *filter_sum, const int32_t *bias,
                              int8_t *out, int32_t in_ch, int32_t out_ch,
+                             int32_t out_stride,
                              int32_t out_offset, const int32_t *out_mult,
                              const int32_t *out_shift, int32_t act_min,
-                             int32_t act_max, const int32_t *tab)
+                             int32_t act_max, const int32_t *tab,
+                             bool mixed)
 {
     int8_t transposed[16 * 16] __attribute__((aligned(16)));
     qacc16_stage_pixels(input, in_ch, transposed);
-    qacc16_run_channels(transposed, filter_data, in_ch, 0, out_ch,
-                        filter_sum, bias, out_mult, out_shift, out, out_ch,
-                        out_offset, act_min, act_max, 16, tab);
+    qacc16_run_channels_vrq(transposed, filter_data, in_ch, 0, out_ch,
+                            filter_sum, bias, out_mult, out_shift, out,
+                            out_stride, out_offset, act_min, act_max, tab,
+                            mixed);
 }
 
 /*
@@ -571,6 +1058,67 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
     }
 }
 
+/*
+ * 1x1 maps whose filter is larger than one output-channel panel (oc_tile,
+ * the 24 KB L1 budget). The batched path below reads every panel once per
+ * 16-pixel batch, and once more for the pixel tail. The caller takes this
+ * path when that makes two or more passes over the filter and the staging
+ * of all full batches fits conv_1x1_panel_major_limit(). Every full batch
+ * is staged once, then each panel runs over all batches and the tail while
+ * it stays in L1: the filter is read once per layer. The arithmetic per
+ * output is unchanged, so the result is bit-identical.
+ */
+
+__attribute__((noinline))
+static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
+                                 int32_t in_ch, int32_t out_ch,
+                                 int32_t out_stride,
+                                 int32_t total_pixels, int32_t oc_tile,
+                                 const int32_t *filter_sum,
+                                 const int32_t *bias,
+                                 const quant_data_t *quant_data,
+                                 int8_t *out, int32_t out_offset,
+                                 int32_t act_min, int32_t act_max,
+                                 const int32_t *tab, bool mixed,
+                                 int8_t *staging)
+{
+    const int32_t batches = total_pixels >> 4;
+    const int32_t batch_bytes = 16 * in_ch;
+    for (int32_t b = 0; b < batches; b++) {
+        conv_1x1_stage16(input + b * batch_bytes, in_ch,
+                         staging + b * batch_bytes);
+    }
+    for (int32_t oc_base = 0; oc_base < out_ch; oc_base += oc_tile) {
+        const int32_t oc_end = min(oc_base + oc_tile, out_ch);
+        for (int32_t b = 0; b < batches; b++) {
+            qacc16_run_channels_vrq_1x1(staging + b * batch_bytes, filter,
+                                    in_ch, oc_base, oc_end, filter_sum, bias,
+                                    quant_data->mult, quant_data->shift,
+                                    out + b * 16 * out_stride, out_stride,
+                                    out_offset, act_min, act_max, tab, mixed);
+        }
+        /* Pixel tail (< 16): one dot per output, as the per-pixel path. */
+        for (int32_t pix = batches * 16; pix < total_pixels; pix++) {
+            const int8_t *in_pix = input + pix * in_ch;
+            for (int32_t oc = oc_base; oc < oc_end; oc++) {
+                int32_t result = pie_dot_s8(in_pix, filter + oc * in_ch, in_ch)
+                        + filter_sum[oc];
+                if (bias) {
+                    result += bias[oc];
+                }
+                /* Exact, as the batches, also with CONFIG_NN_SKIP_NUDGE */
+                result = esp_nn_multiply_by_quantized_mult(result,
+                                                           quant_data->mult[oc],
+                                                           quant_data->shift[oc]);
+                result += out_offset;
+                result = max(result, act_min);
+                result = min(result, act_max);
+                out[pix * out_stride + oc] = (int8_t) result;
+            }
+        }
+    }
+}
+
 __attribute__ ((noinline))
 static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                const int8_t *input_data,
@@ -580,7 +1128,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                int8_t *out_data,
                                const conv_params_t *conv_params,
                                const quant_data_t *quant_data,
-                               void *scratch)
+                               void *scratch, int32_t out_stride)
 {
     const uint16_t input_wd = input_dims->width;
     const uint16_t in_channels = input_dims->channels;
@@ -598,7 +1146,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
 
     const int32_t filter_bytes = in_channels * out_channels;
     const int32_t output_pixels = out_wd * out_ht;
-    if (filter_bytes >= 64 * 1024 && output_pixels <= 16) {
+    if (filter_bytes >= 64 * 1024 && output_pixels <= 16 &&
+            out_stride == out_channels) {
         conv_1x1_filter_major(input_dims, input_data, filter_data, bias,
                               output_dims, out_data, conv_params, quant_data);
         return;
@@ -623,17 +1172,19 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         int32_t pix = 0;
 
         /* Process batches of 16 pixels using QACC per-lane */
-        /* filter_sum, then the requant table: 16 of the 20 bytes per
-         * channel the getter gives this path. */
-        const int32_t *tab = qacc16_requant_table(filter_sum, bias,
+        /* filter_sum, then the requant table: 16 bytes per channel, as
+         * conv_1x1_scratch_used counts them. */
+        bool mixed;
+        const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                 quant_data->mult, quant_data->shift, out_channels,
-                in_channels, out_offset, filter_sum + out_channels);
+                in_channels, out_offset, activation_min, activation_max,
+                filter_sum + out_channels, &mixed);
         for (; pix <= total_pixels - 16; pix += 16) {
             conv_1x1_batch16(input_data + pix * in_channels, filter_data,
-                             filter_sum, bias, out_data + pix * out_channels,
-                             in_channels, out_channels, out_offset,
+                             filter_sum, bias, out_data + pix * out_stride,
+                             in_channels, out_channels, out_stride, out_offset,
                              quant_data->mult, quant_data->shift,
-                             activation_min, activation_max, tab);
+                             activation_min, activation_max, tab, mixed);
         }
 
         /* Remaining pixels (< 16): scalar fallback */
@@ -652,7 +1203,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                 conv_out += out_offset;
                 conv_out = max(conv_out, activation_min);
                 conv_out = min(conv_out, activation_max);
-                out_data[pix * out_channels + oc] = (int8_t) conv_out;
+                out_data[pix * out_stride + oc] = (int8_t) conv_out;
                 filter_ptr += in_channels;
             }
         }
@@ -664,13 +1215,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
      * the 64 KB L1 D-cache; filter data is fetched from memory once per
      * layer instead of once per pixel. Arithmetic order per output element
      * is unchanged: bit-identical results. */
-    int32_t oc_tile = out_channels;
-    if ((int32_t)out_channels * in_channels > 24 * 1024) {
-        oc_tile = (24 * 1024) / in_channels;
-        if (oc_tile < 4) {
-            oc_tile = 4;
-        }
-    }
+    const int32_t oc_tile = conv_1x1_oc_tile(in_channels, out_channels);
 
     int32_t loop_ht = out_ht;
     int32_t loop_wd = out_wd;
@@ -686,27 +1231,47 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         const int32_t batched = total_pixels & ~15;
         if (batched > 0) {
             /* Scratch: filter_sum, the requant table (12 bytes per
-             * channel), then the staging. The getter's filter_scratch is
-             * at least 16 bytes per channel here (in_ch >= 16). */
-            const int32_t *tab = qacc16_requant_table(filter_sum, bias,
+             * channel), then the staging. conv_1x1_scratch_used counts
+             * all three. */
+            bool mixed;
+            const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                     quant_data->mult, quant_data->shift, out_channels,
-                    in_channels, out_offset, filter_sum + out_channels);
+                    in_channels, out_offset, activation_min, activation_max,
+                    filter_sum + out_channels, &mixed);
             int8_t *transposed = (int8_t *)(((uintptr_t)((int8_t *)scratch
                     + out_channels * 16 + 15)) & ~(uintptr_t)15);
+            /* A filter larger than one panel (the L1 budget above) is
+             * read from L2 or memory once per batch below, and once more
+             * for the pixel tail. With two or more such passes, stage
+             * once and sweep each panel over all batches instead: the
+             * panel stays in L1 across the batches. */
+            if (conv_1x1_use_panel_major(in_channels, out_channels,
+                                         total_pixels)) {
+                conv_1x1_panel_major(input_data, filter_data, in_channels,
+                                     out_channels, out_stride, total_pixels,
+                                     oc_tile,
+                                     filter_sum, bias, quant_data, out_data,
+                                     out_offset, activation_min,
+                                     activation_max, tab, mixed,
+                                     transposed);
+                return;
+            }
             for (int32_t pix = 0; pix < batched; pix += 16) {
-                int8_t *out_batch = out_data + pix * out_channels;
+                int8_t *out_batch = out_data + pix * out_stride;
                 /* Staged once per batch, then used by every panel. */
                 conv_1x1_stage16(input_data + pix * in_channels, in_channels,
                                  transposed);
                 for (int32_t oc_base = 0; oc_base < out_channels;
                         oc_base += oc_tile) {
                     const int32_t oc_end = min(oc_base + oc_tile, out_channels);
-                    qacc16_run_channels(transposed, filter_data, in_channels,
-                                        oc_base, oc_end, filter_sum, bias,
-                                        quant_data->mult, quant_data->shift,
-                                        out_batch, out_channels, out_offset,
-                                        activation_min, activation_max, 16,
-                                        tab);
+                    qacc16_run_channels_vrq_1x1(transposed, filter_data,
+                                            in_channels, oc_base, oc_end,
+                                            filter_sum, bias,
+                                            quant_data->mult,
+                                            quant_data->shift, out_batch,
+                                            out_stride, out_offset,
+                                            activation_min, activation_max,
+                                            tab, mixed);
                 }
             }
             if (batched == total_pixels) {
@@ -715,7 +1280,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
             /* Tail (< 16 pixels): fall through to the XACC path over a
              * single row of the remaining contiguous pixels. */
             input_data += batched * in_channels;
-            out_data += batched * out_channels;
+            out_data += batched * out_stride;
             loop_ht = 1;
             loop_wd = total_pixels - batched;
             loop_in_wd = loop_wd;
@@ -731,7 +1296,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
             filter_ptr = filter_data + oc_base * in_channels;
             const int8_t *input_base_ptr = input_data + (in_row * loop_in_wd + in_col) * in_channels;
             int8_t *out_ptr = out_data
-                    + ((int32_t)(in_row * loop_wd + in_col)) * out_channels + oc_base;
+                    + ((int32_t)(in_row * loop_wd + in_col)) * out_stride + oc_base;
             for (int32_t out_ch_idx = oc_base; out_ch_idx < oc_end; out_ch_idx++) {
                 /* initializations */
                 int32_t conv_out = 0;
@@ -801,7 +1366,8 @@ skip_asm:
                 if (bias) {
                     conv_out += bias[out_ch_idx];
                 }
-                conv_out = esp_nn_requantize(conv_out, *out_mult++, *out_shift++);
+                /* Exact, as the 16-pixel batches, also with CONFIG_NN_SKIP_NUDGE */
+                conv_out = esp_nn_multiply_by_quantized_mult(conv_out, *out_mult++, *out_shift++);
                 conv_out += out_offset;
                 conv_out = max(conv_out, activation_min);
                 conv_out = min(conv_out, activation_max);
@@ -810,6 +1376,12 @@ skip_asm:
         }
     }
     }
+}
+
+/* Bytes of scratch esp_nn_conv_s8_padded uses: filter_sum only. */
+static inline int32_t conv_padded_scratch_used(int32_t out_ch)
+{
+    return out_ch * 4;
 }
 
 __attribute__ ((noinline))
@@ -1236,6 +1808,17 @@ static void im2col_stage_lanes16(const int8_t *const *bases, int32_t off,
     }
 }
 
+/* The L2 cache size, for the im2col filter panels below. ESP-IDF sets it
+ * on ESP32-P4 (128 KB by default). ESP32-S31 has an L2 cache, but ESP-IDF
+ * has no size option for it, so it takes the P4 default. That value is not
+ * measured on S31: a wrong one only changes the panel count, not the
+ * result. */
+#if defined(CONFIG_CACHE_L2_CACHE_SIZE)
+#define ESP_NN_PIE_L2_CACHE_BYTES CONFIG_CACHE_L2_CACHE_SIZE
+#else /* ESP32-S31 */
+#define ESP_NN_PIE_L2_CACHE_BYTES (128 * 1024)
+#endif
+
 /**
  * Im2col convolution: the whole filter window is one contiguous vector,
  * window_len = filter_wd * filter_ht * in_ch (e.g. 3 * 3 * 3 = 27), so
@@ -1307,6 +1890,7 @@ static void esp_nn_conv_s8_im2col(
      * requant table (see esp_nn_conv_im2col_tab_offset). */
     int8_t *work = NULL;
     const int32_t *tab = NULL;
+    bool mixed = false;
     if (window_len <= ESP_NN_IM2COL_BATCH_MAX_WINDOW) {
         work = (int8_t *)(((uintptr_t)(im2col_buf + window_len) + 15)
                           & ~(uintptr_t)15);
@@ -1319,17 +1903,60 @@ static void esp_nn_conv_s8_im2col(
             tab = qacc16_requant_table_w(filter_sum, bias, quant_data->mult,
                     quant_data->shift, out_ch, window_len, out_offset,
                     tab_buf, ESP_NN_CONV_OC16_TAB_WORDS);
-            if (tab) {
-                esp_nn_conv_s8_oc16_pie(input_dims, input_data, filter_dims,
-                                        filter_data, output_dims, out_data,
-                                        conv_params, tab, work);
-                return;
+            if (tab == NULL) {
+                /* A channel outside the fast requant (a dead channel's huge
+                 * bias or shift, say) keeps the kernel. Requant and clamp
+                 * are monotonic in the accumulator, so when both ends of its
+                 * range give the same byte, the channel is that constant:
+                 * {value, -, INT32_MIN + 1, -}. Otherwise it is requantized
+                 * in scalar: {comb, mult, INT32_MIN, shift}. */
+                const int32_t bound = window_len * 128 * 128;
+                for (int32_t oc = 0; oc < out_ch; oc++) {
+                    int32_t *p = tab_buf + ESP_NN_CONV_OC16_TAB_WORDS * oc;
+                    const int32_t comb = filter_sum[oc] + (bias ? bias[oc] : 0);
+                    const int32_t m = quant_data->mult[oc];
+                    const int32_t sh = quant_data->shift[oc];
+                    if (esp_nn_conv_requant_fast_ok(comb, m, sh, bound,
+                                                    out_offset)) {
+                        esp_nn_conv_requant_params(comb, m, sh, out_offset, p);
+                        p[3] = 1 - sh;
+                        continue;
+                    }
+                    /* comb +/- bound must not wrap, also after the left
+                     * shift of a positive shift, so the requant is monotonic
+                     * over every sum the kernel can see. */
+                    const int64_t ls = (int64_t)1 << (sh > 0 ? sh : 0);
+                    const bool fits = ((int64_t)comb - bound) * ls >= INT32_MIN &&
+                                      ((int64_t)comb + bound) * ls <= INT32_MAX;
+                    /* The exact requant, as in the kernel, also with
+                     * CONFIG_NN_SKIP_NUDGE. */
+                    int32_t v[2] = {0, 1};
+                    for (int e = 0; fits && e < 2; e++) {
+                        const int32_t r = esp_nn_multiply_by_quantized_mult(
+                                e ? comb + bound : comb - bound, m, sh) + out_offset;
+                        v[e] = max(activation_min, min(r, activation_max));
+                    }
+                    if (fits && v[0] == v[1]) {
+                        p[0] = v[0];
+                        p[2] = INT32_MIN + 1;
+                    } else {
+                        p[0] = comb;
+                        p[1] = m;
+                        p[2] = INT32_MIN;
+                        p[3] = sh;
+                    }
+                }
+                tab = tab_buf;
             }
-        } else {
-            tab = qacc16_requant_table(filter_sum, bias, quant_data->mult,
-                    quant_data->shift, out_ch, window_len, out_offset,
-                    tab_buf);
+            esp_nn_conv_s8_oc16_pie(input_dims, input_data, filter_dims,
+                                    filter_data, output_dims, out_data,
+                                    conv_params, tab, work);
+            return;
         }
+        /* The batch path requantizes full batches on PIE, as the 1x1 does. */
+        tab = qacc16_vrq_table(filter_sum, bias, quant_data->mult,
+                quant_data->shift, out_ch, window_len, out_offset,
+                activation_min, activation_max, tab_buf, &mixed);
     }
 
     /* QACC batch path: 16 consecutive output pixels (raster order, across
@@ -1341,14 +1968,27 @@ static void esp_nn_conv_s8_im2col(
     if (window_len <= ESP_NN_IM2COL_BATCH_MAX_WINDOW) {
         const int32_t row_size = filter_wd * in_ch;
         int8_t *t = work;
-        /* A tail of fewer than 8 pixels costs less per pixel below. */
+        /* A filter larger than the L2 cache streams from memory once per
+         * batch, and once per pixel of a per-pixel tail. Then output
+         * channels run in panels of at most half the L2 cache, outermost:
+         * each batch is staged again per panel, but the filter is read once
+         * per layer. The tail runs as a partial batch inside the panels. */
+        const int32_t filter_bytes = window_len * out_ch;
+        int32_t oc_tile = out_ch;
         raster_end = total_pixels;
-        if ((total_pixels & 15) != 0 && (total_pixels & 15) < 8) {
+        if (filter_bytes > ESP_NN_PIE_L2_CACHE_BYTES && total_pixels > 16) {
+            const int32_t panels = (2 * filter_bytes + ESP_NN_PIE_L2_CACHE_BYTES - 1)
+                    / ESP_NN_PIE_L2_CACHE_BYTES;
+            oc_tile = (((out_ch + panels - 1) / panels) + 7) & ~7;
+        } else if ((total_pixels & 15) != 0 && (total_pixels & 15) < 8) {
+            /* A tail of fewer than 8 pixels costs less per pixel below. */
             raster_end = total_pixels & ~15;
         }
         /* The per-pixel window buffer is free here: it holds the pad row. */
         int8_t *pad_row = im2col_buf;
         memset(pad_row, pad_val, in_ch);
+        for (int32_t oc_base = 0; oc_base < out_ch; oc_base += oc_tile) {
+        const int32_t oc_end = min(oc_base + oc_tile, out_ch);
         for (int32_t pix = 0; pix < raster_end; pix += 16) {
             const int32_t lanes = min(16, raster_end - pix);
             /* Window origin of each lane; lanes past `lanes` repeat pixel
@@ -1432,12 +2072,32 @@ static void esp_nn_conv_s8_im2col(
                     }
                 }
             }
-            qacc16_run_channels(t, filter_data, window_len, 0, out_ch,
-                                filter_sum, bias, quant_data->mult,
-                                quant_data->shift,
-                                out_data + (int32_t)pix * out_ch, out_ch,
-                                out_offset, activation_min, activation_max,
-                                lanes, tab);
+            if (lanes == 16 &&
+                    window_len >= 16 * ESP_NN_QACC_GROUPS4_MIN) {
+                qacc16_run_channels_vrq_long(t, filter_data, window_len,
+                                             oc_base, oc_end, filter_sum,
+                                             bias, quant_data->mult,
+                                             quant_data->shift,
+                                             out_data + (int32_t)pix * out_ch,
+                                             out_ch, out_offset,
+                                             activation_min, activation_max,
+                                             tab, mixed);
+            } else if (lanes == 16) {
+                qacc16_run_channels_vrq(t, filter_data, window_len, oc_base,
+                                        oc_end, filter_sum, bias,
+                                        quant_data->mult, quant_data->shift,
+                                        out_data + (int32_t)pix * out_ch,
+                                        out_ch, out_offset, activation_min,
+                                        activation_max, tab, mixed);
+            } else {
+                qacc16_run_channels(t, filter_data, window_len, oc_base,
+                                    oc_end, filter_sum, bias,
+                                    quant_data->mult, quant_data->shift,
+                                    out_data + (int32_t)pix * out_ch, out_ch,
+                                    out_offset, activation_min,
+                                    activation_max, lanes);
+            }
+        }
         }
     }
 
@@ -1479,7 +2139,8 @@ static void esp_nn_conv_s8_im2col(
                 int32_t conv_out = pie_dot_s8(im2col_buf, filter_ptr, window_len);
                 conv_out += filter_sum[oc];
                 if (bias) conv_out += bias[oc];
-                conv_out = esp_nn_requantize(conv_out, *out_mult++, *out_shift++);
+                /* Exact, as the 16-pixel batches, also with CONFIG_NN_SKIP_NUDGE */
+                conv_out = esp_nn_multiply_by_quantized_mult(conv_out, *out_mult++, *out_shift++);
                 conv_out += out_offset;
                 conv_out = max(conv_out, activation_min);
                 conv_out = min(conv_out, activation_max);
@@ -1716,11 +2377,42 @@ static bool conv_pie_rows_split(conv_s8_pie_fn_t fn,
     const uint16_t h0 = out_ht / 2;
     const int32_t in_row_off =
             (int32_t)h0 * conv_params->stride.height - conv_params->padding.height;
-    if (out_ht < 4 || in_row_off < 0 || !esp_nn_dual_core_begin()) {
+    if (out_ht < 4 || in_row_off < 0) {
         return false;
     }
-    const int scratch_size = esp_nn_conv_scratch_size_riscv_pie_impl(
-            input_dims, filter_dims, output_dims, conv_params);
+    /* im2col runs 16-pixel batches. A half of 8 to 15 pixels runs one
+     * partial batch, which costs about as much as a full one. Split when
+     * the top half (the smaller one) has a full batch, or when the map has
+     * 17 to 31 pixels and a window of 64 taps or more. On P4 rev v3.2 that second case ran in 0.57x to 1.03x the
+     * time of one core. These ran slower split, so they stay on one core:
+     * - 4 rows of 4: each half has 8 pixels, so the split runs two
+     *   partial batches in place of one full batch, 1.2x to 2x.
+     * - Windows under 64 taps: up to 1.25x.
+     * - 32 pixels or more with no batch in the top half: up to 1.09x.
+     * Windows above ESP_NN_IM2COL_BATCH_MAX_WINDOW never batch, so they
+     * always split (0.53x to 0.65x). */
+    if (fn == esp_nn_conv_s8_im2col) {
+        const int32_t window = (int32_t)filter_dims->width *
+                filter_dims->height * input_dims->channels;
+        const int32_t total = (int32_t)out_ht * output_dims->width;
+        const bool top_batches = (int32_t)h0 * output_dims->width >= 16;
+        const bool small_map = total > 16 && total < 32 && window >= 64;
+        if (window <= ESP_NN_IM2COL_BATCH_MAX_WINDOW && !top_batches &&
+                !small_map) {
+            return false;
+        }
+    }
+    if (!esp_nn_dual_core_begin()) {
+        return false;
+    }
+    /* The worker's scratch, for its h0 rows. The padded kernel uses only
+     * filter_sum, so its size is conv_padded_scratch_used. */
+    data_dims_t wout = *output_dims;
+    wout.height = h0;
+    const int32_t scratch_size = fn == esp_nn_conv_s8_padded ?
+            conv_padded_scratch_used(output_dims->channels) :
+            esp_nn_conv_scratch_size_riscv_pie_impl(input_dims, filter_dims,
+                                                    &wout, conv_params);
     void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
     if (wscr == NULL) {
         esp_nn_dual_core_end();
@@ -1765,6 +2457,7 @@ typedef struct {
     const conv_params_t *conv_params;
     const quant_data_t *quant_data;
     void *scratch;
+    int32_t out_stride;
 } conv1x1_pie_mt_job_t;
 
 static void conv1x1_pie_mt_worker(void *p)
@@ -1772,7 +2465,96 @@ static void conv1x1_pie_mt_worker(void *p)
     const conv1x1_pie_mt_job_t *j = (const conv1x1_pie_mt_job_t *)p;
     esp_nn_conv_s8_1x1(&j->input_dims, j->input, j->filter_data, j->bias,
                        &j->output_dims, j->out_data, j->conv_params,
-                       j->quant_data, j->scratch);
+                       j->quant_data, j->scratch, j->out_stride);
+}
+
+/*
+ * Whether the dual-core 1x1 splits output channels instead of rows: on a
+ * small map (under 4 batches of 16 pixels) whose row halves would batch
+ * fewer pixels than the whole map. Each core then runs every pixel with
+ * full batching on half the output channels, and reads only its half of
+ * the filter. Measured on P4 rev v3.1 with the filter in PSRAM:
+ * - A half filter under 64 KB: the channel split is faster.
+ * - A larger half filter: the row split is faster on maps of up to 32
+ *   pixels. With 16 pixels its halves take the filter-major path.
+ * - Expansion layers (out_ch at least twice in_ch) on larger maps still
+ *   gain, for example 7x7x160 to 960 in 0.62x the time of the row split.
+ * - 16 pixels with 32 output channels: one core is faster. 33 to 63
+ *   outputs on 16 pixels were not measured with the channel split, so
+ *   they stay on one core too.
+ */
+static bool conv_1x1_oc_split_wins(int32_t in_ch, const data_dims_t *output_dims)
+{
+    const int32_t wd = output_dims->width;
+    const int32_t ht = output_dims->height;
+    const int32_t out_ch = output_dims->channels;
+    const int32_t total = wd * ht;
+    const int32_t h0 = ht / 2;
+    const int32_t row_batches = (h0 * wd) / 16 + ((ht - h0) * wd) / 16;
+    if (out_ch < 32 || total < 16 || total >= 64 || row_batches >= total / 16) {
+        return false;
+    }
+    if (out_ch < 64 && total <= 16) {
+        return false;
+    }
+    const int32_t half_filter = in_ch * (out_ch - conv_1x1_oc_split_at(out_ch));
+    return half_filter < 64 * 1024 || (out_ch >= 2 * in_ch && total > 32);
+}
+
+/* The output-channel split: the worker takes channels [0, oc0), this core
+ * the rest. oc0 is half of the channels, rounded to the nearest multiple of
+ * 8, the width of a requant tile. On P4 that split 46 channels 24 + 22 and
+ * ran in 0.81x the time of 16 + 30. Both write with the full pixel stride.
+ * This core's part uses scratch. Returns false when the worker is
+ * unavailable. */
+static bool conv_1x1_oc_split(const data_dims_t *input_dims,
+                              const int8_t *input,
+                              const int8_t *filter_data,
+                              const int32_t *bias,
+                              const data_dims_t *output_dims,
+                              int8_t *out_data,
+                              const conv_params_t *conv_params,
+                              const quant_data_t *quant_data,
+                              int16_t *scratch)
+{
+    const int32_t out_ch = output_dims->channels;
+    const int32_t in_ch = input_dims->channels;
+    const int32_t oc0 = conv_1x1_oc_split_at(out_ch);
+    if (oc0 == 0 || !esp_nn_dual_core_begin()) {
+        return false;
+    }
+    /* The worker runs the 1x1 on its oc0 channels. */
+    const int32_t scratch_size = conv_1x1_scratch_used(
+            in_ch, oc0, out_ch,
+            (int32_t)output_dims->width * output_dims->height);
+    void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
+    if (wscr == NULL) {
+        esp_nn_dual_core_end();
+        return false;
+    }
+    conv1x1_pie_mt_job_t job = {
+        .input_dims = *input_dims, .input = input,
+        .filter_data = filter_data, .bias = bias,
+        .output_dims = *output_dims, .out_data = out_data,
+        .conv_params = conv_params, .quant_data = quant_data,
+        .scratch = wscr, .out_stride = out_ch,
+    };
+    job.output_dims.channels = oc0;
+    if (!esp_nn_dual_core_run(conv1x1_pie_mt_worker, &job)) {
+        esp_nn_dual_core_end();
+        return false;
+    }
+    data_dims_t outd1 = *output_dims;
+    outd1.channels = out_ch - oc0;
+    const quant_data_t q1 = {
+        .shift = quant_data->shift + oc0, .mult = quant_data->mult + oc0,
+    };
+    esp_nn_conv_s8_1x1(input_dims, input, filter_data + oc0 * in_ch,
+                       bias ? bias + oc0 : NULL, &outd1, out_data + oc0,
+                       conv_params, &q1, scratch, out_ch);
+    esp_nn_dual_core_wait();
+    esp_nn_dual_core_end();
+    return true;
 }
 
 /*
@@ -1783,8 +2565,10 @@ static void conv1x1_pie_mt_worker(void *p)
  *   faster than two cores without it.
  * - With in_ch not a multiple of 16, one core with the batch is faster at
  *   every output width (1.27x or more).
- * - Otherwise two cores are about as fast or faster, up to 1.8x at
- *   in_ch 256 and 256 outputs.
+ * - Otherwise two cores win only with a filter of 64 KB or more: 5x4 to
+ *   6x5 maps with filters of 128 KB or more ran in 0.56x to 0.78x the
+ *   time. 16 pixels with 40 to 56 outputs and a filter up to 14 KB ran
+ *   2.3x to 4x slower split.
  * The split still wins in two cases, P4 rev v3.2 with the worker on:
  * - 16 pixels with a filter of 64 KB or more take the filter-major path,
  *   which does not batch: 1.7x to 1.9x faster split.
@@ -1801,7 +2585,8 @@ static bool conv_1x1_split_wins(int32_t in_ch, const data_dims_t *output_dims)
     if (total < 16 || worker >= 16) {
         return true;
     }
-    if (output_dims->channels > 32 && (in_ch & 15) == 0) {
+    if (output_dims->channels > 32 && (in_ch & 15) == 0 &&
+            (int32_t)in_ch * output_dims->channels >= 64 * 1024) {
         return true;
     }
     if ((int32_t)in_ch * output_dims->channels >= 64 * 1024 && total <= 16) {
@@ -1876,22 +2661,32 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
 
     if (filter_wd == 1 && filter_ht == 1 && pad_wd == 0 && pad_ht == 0 &&
             stride_wd == 1 && stride_ht == 1) {
+        /* Small maps whose row halves would lose a batch: split the
+         * output channels instead (bit-identical, disjoint outputs). */
+        if (conv_1x1_oc_split_wins(input_dims->channels, output_dims) &&
+                conv_1x1_oc_split(input_dims, input, filter_data, bias,
+                                  output_dims, out_data, conv_params,
+                                  quant_data, ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            return;
+        }
         /* Rows are independent for a stride-1 unpadded 1x1: split them
          * across both cores (bit-identical, disjoint outputs). */
         if (output_dims->height >= 4 &&
                 conv_1x1_split_wins(input_dims->channels, output_dims) &&
                 esp_nn_dual_core_begin()) {
-            const int scratch_size = esp_nn_conv_scratch_size_riscv_pie_impl(
-                    input_dims, filter_dims, output_dims, conv_params);
-            void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
             const uint16_t h0 = output_dims->height / 2;
+            /* The worker runs the 1x1 on the top h0 rows. */
+            const int32_t scratch_size = conv_1x1_scratch_used(
+                    input_dims->channels, output_dims->channels,
+                    output_dims->channels, (int32_t)h0 * output_dims->width);
+            void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
             if (wscr != NULL && h0 > 0) {
                 conv1x1_pie_mt_job_t job = {
                     .input_dims = *input_dims, .input = input,
                     .filter_data = filter_data, .bias = bias,
                     .output_dims = *output_dims, .out_data = out_data,
                     .conv_params = conv_params, .quant_data = quant_data,
-                    .scratch = wscr,
+                    .scratch = wscr, .out_stride = output_dims->channels,
                 };
                 job.input_dims.height = h0;
                 job.output_dims.height = h0;
@@ -1904,7 +2699,8 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                     esp_nn_conv_s8_1x1(&in1, input + off * input_dims->channels,
                                        filter_data, bias, &outd1,
                                        out_data + off * output_dims->channels,
-                                       conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+                                       conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer),
+                                       output_dims->channels);
                     esp_nn_dual_core_wait();
                     esp_nn_dual_core_end();
                     return;
@@ -1914,7 +2710,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
         }
         esp_nn_conv_s8_1x1(input_dims, input, filter_data, bias,
                            output_dims, out_data, conv_params, quant_data,
-                           ESP_NN_SCRATCH_GET(scratch_buffer));
+                           ESP_NN_SCRATCH_GET(scratch_buffer), output_dims->channels);
     } else if (pad_wd == 0 && pad_ht == 0 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels >= 128 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels
@@ -1924,10 +2720,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * per-element XACC path below pays a dot setup and a requant per
          * output element, while the batch stages 16 windows once and
          * amortizes both across them. Same accumulation order per output:
-         * bit-identical. */
-        esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data, bias,
-                              output_dims, out_data, conv_params, quant_data,
-                              ESP_NN_SCRATCH_GET(scratch_buffer));
+         * bit-identical. Output rows split across both cores as on the
+         * padded im2col path below. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_im2col, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data,
+                                  bias, output_dims, out_data, conv_params,
+                                  quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (pad_wd == 0 && pad_ht == 0 &&
                filter_wd * input_dims->channels >= 16) {
         /* No-pad, channels large enough for PIE: use direct padded path */
@@ -1949,10 +2751,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * 147 KB 3x3 pad-1 head ran 6.4 c/MAC). Stage the padding once and
          * run the dense OC-panel kernel per tile. Filters that fit L2 stay
          * on im2col, whose contiguous window dot has the higher peak
-         * throughput (32 B/iteration, double-buffered). */
-        esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data, bias,
-                             output_dims, out_data, conv_params, quant_data,
-                             ESP_NN_SCRATCH_GET(scratch_buffer));
+         * throughput (32 B/iteration, double-buffered). Output rows split
+         * across both cores. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_tiled, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data,
+                                 bias, output_dims, out_data, conv_params,
+                                 quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (filter_wd * filter_ht * input_dims->channels >= 16) {
         /* Small in_ch but window_len >= 16: use im2col for zero-waste PIE.
          * Also handles padded cases naturally. */

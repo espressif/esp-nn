@@ -25,9 +25,9 @@ The "Memory" column says where the tensors were.
 | ESP32-S3 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 316375 | 17714 | 17.86 | External |
 | ESP32-S3 | input(8,8), filter(64x3x3x3), pad(0,0), stride(1,1) | 1349661 | 71027 | 19.00 | External |
 | ESP32-S3 | input(8,8), filter(16x3x3x16), pad(0,0), stride(2,2), SAME | 359827 | 18659 | 19.28 | Internal |
-| ESP32-P4 | input(10,10), filter(64x1x1x64), pad(0,0), stride(1,1) | 4041323 | 135391 | 29.85 | External |
-| ESP32-P4 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 258382 | 13313 | 19.41 | External |
-| ESP32-P4 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 1803610 | 64460 | 27.98 | External |
+| ESP32-P4 | input(10,10), filter(64x1x1x64), pad(0,0), stride(1,1) | 4037764 | 100625 | 40.13 | External |
+| ESP32-P4 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 259934 | 10051 | 25.86 | External |
+| ESP32-P4 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 1787177 | 54391 | 32.86 | External |
 | ESP32-S31 | input(10,10), filter(64x1x1x64), pad(0,0), stride(1,1) | 4112714 | 134972 | 30.47 | Internal |
 | ESP32-S31 | input(8,8), filter(16x1x1x16), pad(0,0), stride(1,1) | 269713 | 13278 | 20.31 | Internal |
 | ESP32-S31 | input(10,10), filter(64x3x3x3), pad(0,0), stride(1,1) | 1799955 | 64103 | 28.08 | Internal |
@@ -47,11 +47,34 @@ The rows above come from bench_app runs:
 - ESP32-S3 at 240 MHz, ESP-IDF v6.1. Two runs gave the same cycles.
 - ESP32-P4 revision v3.2, ESP-IDF v6.1, median of 9 runs. bench_app asks for 360 MHz, which this revision runs at 400 MHz.
 - ESP32-S31 revision v0.0 at 320 MHz, ESP-IDF master (v6.2-dev), median of 9 runs.
+- The ESP32-P4 convolution rows are the lower of two bench_app runs, which agree within 0.02%.
 
 The ESP32 rows come from ESP32-D0WD-V3 revision v3.0 at 240 MHz, ESP-IDF v6.0, with no PSRAM.
 Each value is the median of 9 bench_app runs.
 
 The ESP32-C3 rows come from an ESP32-C3 at 160 MHz, ESP-IDF v6.0.3, median of 9 runs.
+
+### Convolution on Two Cores
+
+ESP32-P4 layers of MobileNetV2 and YOLO sizes. Cores is how many cores run the optimized kernel. Two cores means after `esp_nn_dual_core_enable()`.
+
+| Chip | Data info | ANSI C | Optimized | Ratio | Cores | Memory |
+| ---- | --------- | -----: | --------: | ----: | ----: | ------ |
+| ESP32-P4 | input(7,7), filter(960x1x1x160), pad(0,0), stride(1,1) | 85144777 | 2123627 | 40.09 | 1 | External |
+| ESP32-P4 | input(7,7), filter(960x1x1x160), pad(0,0), stride(1,1) | 85141811 | 1470524 | 57.90 | 2 | External |
+| ESP32-P4 | input(7,7), filter(1280x1x1x320), pad(0,0), stride(1,1) | 219586077 | 4789539 | 45.85 | 1 | External |
+| ESP32-P4 | input(7,7), filter(1280x1x1x320), pad(0,0), stride(1,1) | 219590897 | 3428392 | 64.05 | 2 | External |
+| ESP32-P4 | input(10,10), filter(256x3x3x128), pad(0,0), stride(1,1) | 203601674 | 3615822 | 56.31 | 1 | External |
+| ESP32-P4 | input(10,10), filter(256x3x3x128), pad(0,0), stride(1,1) | 203599775 | 2865414 | 71.05 | 2 | External |
+| ESP32-P4 | input(40,40), filter(128x3x3x64), pad(0,0), stride(2,2), SAME | 242937207 | 3476457 | 69.88 | 1 | External |
+| ESP32-P4 | input(40,40), filter(128x3x3x64), pad(0,0), stride(2,2), SAME | 242935616 | 2331030 | 104.22 | 2 | External |
+| ESP32-P4 | input(20,20), filter(64x3x3x64), pad(1,1), stride(1,1) | 116592632 | 1460591 | 79.83 | 1 | External |
+| ESP32-P4 | input(20,20), filter(64x3x3x64), pad(1,1), stride(1,1) | 116612361 | 1063403 | 109.66 | 2 | External |
+| ESP32-P4 | input(14,14), filter(128x3x3x128), pad(1,1), stride(1,1) | 274668087 | 9655012 | 28.45 | 1 | External |
+| ESP32-P4 | input(14,14), filter(128x3x3x128), pad(1,1), stride(1,1) | 274691359 | 5145715 | 53.38 | 2 | External |
+
+- ESP32-P4 revision v3.2 at 400 MHz, ESP-IDF v6.1. Each value is the mean of two bench_app runs, which differ by under 2%.
+- The two cores share one L1 data cache. Two-core times move by up to about 17% with where the buffers land in it. The 20x20 layer took 0.89 to 1.06 million cycles across heap layouts.
 
 ## Depthwise Convolution
 

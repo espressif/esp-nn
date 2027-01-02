@@ -132,10 +132,11 @@ void esp_nn_set_conv_scratch_buf_ansi(const void *buf);
  *
  * @note        The same value as esp_nn_get_conv_scratch_size for height =
  *              batches, width = 1, in_ch = row_len, out_ch = out_ch,
- *              on S3, P4 and S31. Other targets, and ANSI builds, have no
- *              1x1 path and return 0. A non-positive batch
- *              count, a batch above UINT16_MAX, or a zero row or output
- *              count returns 0.
+ *              on S3, P4 and S31. A shape below that chip's 1x1 floor
+ *              returns 0, with the dual-core worker active or not. Other
+ *              targets, and ANSI builds, have no 1x1 path and return 0. A
+ *              non-positive batch count, a batch above UINT16_MAX, or a
+ *              zero row or output count returns 0.
  */
 int esp_nn_get_fc_batch_scratch_size(int32_t batches, uint16_t row_len,
                                      uint16_t out_ch);

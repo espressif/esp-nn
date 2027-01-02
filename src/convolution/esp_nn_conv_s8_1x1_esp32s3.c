@@ -14,14 +14,6 @@
 #include <esp_nn_defs.h>
 #include <common_functions.h>
 
-int esp_nn_conv_s8_1x1_scratch_size(int in_channels)
-{
-    /* 128 bytes per input channel group, and all groups are held at once.
-     * Depends on in_channels, not out_channels. */
-    const int ch8 = in_channels / 8;
-    return ch8 * 128 + 64;      /* transpose + alignment */
-}
-
 /*
  * Transpose 8 spatial positions × 8 channels from int8 to int16 with offset.
  * C fallback for when input address is not 8-byte aligned.

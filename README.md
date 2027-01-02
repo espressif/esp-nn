@@ -23,8 +23,8 @@ Speedup of the optimized s8 kernels over the portable ANSI C ones (cycles, ANSI 
 
 | Kernel | Shape | ESP32-S3 | ESP32-P4 | ESP32-S31 |
 | ------ | ----- | -------: | -------: | --------: |
-| Convolution 1x1 | input 10x10, filter 64x1x1x64 | 38.33 | 29.85 | 30.47 |
-| Convolution 1x1 | input 8x8, filter 16x1x1x16 | 17.86 | 19.41 | 20.31 |
+| Convolution 1x1 | input 10x10, filter 64x1x1x64 | 38.33 | 40.13 | 30.47 |
+| Convolution 1x1 | input 8x8, filter 16x1x1x16 | 17.86 | 25.86 | 20.31 |
 | Depthwise conv 3x3 | input 18x18, filter 1x3x3x16 | 13.18 | 29.56 | 29.39 |
 | Depthwise conv 5x5 | input 12x12, filter 8x5x5x4 | 4.91 | 1.81 | 1.79 |
 | Fully connected | length 271, 3 outputs | 10.97 | 5.01 | 5.11 |
@@ -54,14 +54,14 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 10898ms        | 155ms       | 132ms                  |
+    | ESP32-P4 | 400MHz   | 10898ms        | 146ms       | 121ms                  |
     | ESP32-S3 | 240MHz   | 26620ms        | 329ms       | 260ms                  |
 
   * **YOLO11n** (INT8 quantized, 192x192x3, 80 classes, object detection)
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 51180ms        | 318ms       | 254ms                  |
+    | ESP32-P4 | 400MHz   | 51180ms        | 276ms       | 215ms                  |
     | ESP32-S3 | 240MHz   | 130655ms       | 722ms       | 568ms                  |
 
 > **Note**:

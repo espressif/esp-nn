@@ -7,6 +7,9 @@ set(IDF_EXCLUDE_COMPONENTS test test_app)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
+# Test hooks in esp-nn, such as the dual-core worker's job count.
+idf_build_set_property(COMPILE_DEFINITIONS "ESP_NN_TEST_HOOKS=1" APPEND)
+
 # -D ESP_NN_TEST_REV_LT_V3_PATHS=1 builds the ESP32-P4 rev < v3 code paths
 # into a rev v3 image, which esp-emu runs:
 # - hardware loops run in chunks of at most 7 iterations;

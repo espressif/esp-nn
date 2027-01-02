@@ -14,6 +14,7 @@
  * Integer sums in another order: bit-exact.
  */
 
+#include <string.h>
 #include <common_functions.h>
 #include "esp_nn_conv_oc16_riscv_pie.h"
 #include "esp_nn_conv_tile_requant_riscv_pie.h"
@@ -119,6 +120,33 @@ void oc16_requant16(const int32_t *res, const int32_t *prm, int32_t *buf,
     }
 }
 
+/* As oc16_requant16, for a block with channels outside the fast requant:
+ * prm = {value, -, INT32_MIN + 1, -} for a constant channel and
+ * {comb, mult, INT32_MIN, shift} for a scalar one. Out of line: rare. */
+static __attribute__((noinline))
+void oc16_requant16_special(const int32_t *res, const int32_t *prm,
+                            int32_t *buf, int8_t *tile, int32_t act_min,
+                            int32_t act_max, int32_t out_offset)
+{
+    for (int32_t j = 0; j < 16; j++, prm += 4) {
+        if (prm[2] == INT32_MIN + 1) {
+            memset(tile + 16 * j, (int8_t) prm[0], 16);
+        } else if (prm[2] == INT32_MIN) {
+            /* The exact requant, also with CONFIG_NN_SKIP_NUDGE, so all
+             * channels of a layer round the same way. */
+            for (int32_t q = 0; q < 16; q++) {
+                int32_t r = esp_nn_multiply_by_quantized_mult(
+                        res[16 * q + j] + prm[0], prm[1], prm[3]) + out_offset;
+                tile[16 * j + q] = (int8_t) max(act_min, min(r, act_max));
+            }
+        } else {
+            TILE_RQ_SCALAR(res + j, buf, prm[0], prm[1], 64);
+            esp_nn_conv_requant_tile_vec(buf, prm + 2, prm[3], act_min,
+                                         act_max, tile + 16 * j);
+        }
+    }
+}
+
 /* Stages the window of a border pixel at d, with pad_val outside the
  * input. Kept out of line so the interior loop stays in registers. */
 __attribute__((noinline))
@@ -185,6 +213,15 @@ void esp_nn_conv_s8_oc16_pie(const data_dims_t *input_dims,
     int8_t *tile = (int8_t *)(buf + 16);
     int8_t *ftrans = work + ESP_NN_CONV_OC16_BUF_BYTES;
     int8_t *win = ftrans + out_ch * window_len + 16;
+    /* Bit b: 16-channel block b has a channel outside the fast requant.
+     * esp_nn_conv_oc16_ok keeps out_ch under 64: at most 4 blocks. */
+    uint32_t special = 0;
+    for (int32_t oc = 0; oc < out_ch; oc++) {
+        const int32_t e = tab[ESP_NN_CONV_OC16_TAB_WORDS * oc + 2];
+        if (e == INT32_MIN || e == INT32_MIN + 1) {
+            special |= 1u << (oc >> 4);
+        }
+    }
 
     /* ftrans[(b * window_len + k) * 16 + j] = filter[(16 b + j) * wl + k] */
     for (int32_t oc = 0; oc < out_ch; oc++) {
@@ -242,8 +279,14 @@ void esp_nn_conv_s8_oc16_pie(const data_dims_t *input_dims,
         for (int32_t b = 0; b < out_ch; b += 16, out += 16) {
             oc16_mac(bases, rstr, OC16_PX, filter_ht, ftrans + b * window_len,
                      row_size, results);
-            oc16_requant16(results, tab + 4 * b, buf, tile, act_min,
-                           act_max);
+            if (!((special >> (b >> 4)) & 1)) {
+                oc16_requant16(results, tab + 4 * b, buf, tile, act_min,
+                               act_max);
+            } else {
+                oc16_requant16_special(results, tab + 4 * b, buf, tile,
+                                       act_min, act_max,
+                                       conv_params->out_offset);
+            }
             if (npx == OC16_PX) {
                 esp_nn_conv_tile8x16_store(tile, out, out_ch);
                 esp_nn_conv_tile8x16_store(tile + 8 * 16, out + 8, out_ch);

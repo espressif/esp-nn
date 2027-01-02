@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
@@ -195,6 +196,12 @@ int bench_run(const bench_case_t *c)
         if (c->cycles) {
             c->cycles[i] = opt;
         }
+        /* A call that stays masked across two tick interrupts makes the tick
+         * ISR replay the missed ticks back to back. The replayed ticks see no
+         * USB frame, so the USB-Serial-JTAG console reports a disconnect
+         * until the next tick, and a write in that window is dropped. Wait
+         * two ticks. */
+        vTaskDelay(2);
         const uint32_t ratio_x100 = opt ? (uint32_t) (((uint64_t) ansi * 100 + opt / 2) / opt) : 0;
         printf("BENCH op=%s variant=%s mem=%s ansi=%" PRIu32 " opt=%" PRIu32
                " ratio=%" PRIu32 ".%02" PRIu32 " result=%s shape=\"%s\"\n",
