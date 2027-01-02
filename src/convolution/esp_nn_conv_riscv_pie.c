@@ -2379,7 +2379,32 @@ static bool conv_pie_rows_split(conv_s8_pie_fn_t fn,
     const uint16_t h0 = out_ht / 2;
     const int32_t in_row_off =
             (int32_t)h0 * conv_params->stride.height - conv_params->padding.height;
-    if (out_ht < 4 || in_row_off < 0 || !esp_nn_dual_core_begin()) {
+    if (out_ht < 4 || in_row_off < 0) {
+        return false;
+    }
+    /* im2col runs 16-pixel batches. A half of 8 to 15 pixels runs one
+     * partial batch, which costs about as much as a full one. Split when
+     * the top half (the smaller one) has a full batch, or when the map has
+     * 17 to 31 pixels and a window of 64 taps or more. On P4 rev v3.2 that second case ran in 0.57x to 1.03x the
+     * time of one core. These ran slower split, so they stay on one core:
+     * - 4 rows of 4: each half has 8 pixels, so the split runs two
+     *   partial batches in place of one full batch, 1.2x to 2x.
+     * - Windows under 64 taps: up to 1.25x.
+     * - 32 pixels or more with no batch in the top half: up to 1.09x.
+     * Windows above ESP_NN_IM2COL_BATCH_MAX_WINDOW never batch, so they
+     * always split (0.53x to 0.65x). */
+    if (fn == esp_nn_conv_s8_im2col) {
+        const int32_t window = (int32_t)filter_dims->width *
+                filter_dims->height * input_dims->channels;
+        const int32_t total = (int32_t)out_ht * output_dims->width;
+        const bool top_batches = (int32_t)h0 * output_dims->width >= 16;
+        const bool small_map = total > 16 && total < 32 && window >= 64;
+        if (window <= ESP_NN_IM2COL_BATCH_MAX_WINDOW && !top_batches &&
+                !small_map) {
+            return false;
+        }
+    }
+    if (!esp_nn_dual_core_begin()) {
         return false;
     }
     const int scratch_size = esp_nn_conv_scratch_size_riscv_pie_impl(
@@ -2687,10 +2712,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * per-element XACC path below pays a dot setup and a requant per
          * output element, while the batch stages 16 windows once and
          * amortizes both across them. Same accumulation order per output:
-         * bit-identical. */
-        esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data, bias,
-                              output_dims, out_data, conv_params, quant_data,
-                              ESP_NN_SCRATCH_GET(scratch_buffer));
+         * bit-identical. Output rows split across both cores as on the
+         * padded im2col path below. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_im2col, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data,
+                                  bias, output_dims, out_data, conv_params,
+                                  quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (pad_wd == 0 && pad_ht == 0 &&
                filter_wd * input_dims->channels >= 16) {
         /* No-pad, channels large enough for PIE: use direct padded path */

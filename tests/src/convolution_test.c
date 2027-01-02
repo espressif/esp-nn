@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 134; itr++) {
+    for (int itr = 0; itr < 135; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2654,6 +2654,13 @@ void esp_nn_conv_s8_test()
             in_wd = 7; in_ht = 5; in_channels = 24; out_channels = 40;
             filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
             stride_wd = 1; stride_ht = 1;
+            break;
+        /* 132: P4/S31 3x3 no-pad conv on the im2col batch: output rows
+         * split across both cores */
+        case 132: // no pad, stride 2, 19x19x16 to 9x9x32: 9 rows split 4 + 5
+            in_wd = 19; in_ht = 19; in_channels = 16; out_channels = 32;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
             break;
         default: // ch % 8 == 0
             in_wd = 8;
