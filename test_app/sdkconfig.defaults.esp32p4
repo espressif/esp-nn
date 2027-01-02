@@ -22,3 +22,6 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # Force rev v3.x, if possible
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+
+# The conv tests 108 and 109 size their filters past a 128 KB L2 cache
+CONFIG_CACHE_L2_CACHE_128KB=y

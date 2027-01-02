@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 106; itr++) {
+    for (int itr = 0; itr < 131; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2489,6 +2489,166 @@ void esp_nn_conv_s8_test()
             filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 106-107: P4/S31 1x1 with a filter larger than the L2 cache (128 KB
+         * in the test app): each panel runs over all staged batches. */
+        case 106: // 7x7, 140 KB filter: batches and a pixel tail on each half
+            in_wd = 7; in_ht = 7; in_channels = 320; out_channels = 448;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 107: // 8x8, 144 KB filter: two full batches on each half, no tail
+            in_wd = 8; in_ht = 8; in_channels = 256; out_channels = 576;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 108-110: 1x1 with channels outside the fast requant (dead channels
+         * with a huge negative bias, a live channel with a long shift and
+         * one with a multiplier past 0x7fff8000). On P4/S31 only their
+         * 8-channel tiles leave the vector requant. */
+        case 108: // in_ch 24, 40 outputs: dead channels in the first and last tile
+            in_wd = 6; in_ht = 6; in_channels = 24; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 109: // in_ch 8 (the in_ch < 16 batch), 24 outputs, 25 pixels
+            in_wd = 5; in_ht = 5; in_channels = 8; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 110: // 7x7, 140 KB filter (panel-major), a dead channel at 100
+            in_wd = 7; in_ht = 7; in_channels = 320; out_channels = 448;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 111-112: P4/S31 3x3 no-pad conv on the im2col batch with a filter
+         * larger than the L2 cache (128 KB in the test app): output
+         * channels run in panels, the pixel tail as a partial batch. */
+        case 111: // 13x13x128 to 11x11x160, 184 KB filter: tail of 9 pixels
+            in_wd = 13; in_ht = 13; in_channels = 128; out_channels = 160;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 112: // 21x21x128 to 10x10x136 stride 2, 153 KB filter: tail of 4
+            in_wd = 21; in_ht = 21; in_channels = 128; out_channels = 136;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
+            break;
+        /* 113-114: P4/S31 1x1 tap groups of 16 (esp.vsmulas) with a tap
+         * tail, filter rows at odd offsets */
+        case 113: // in_ch 31: one group and 15 tail taps, 19 outputs
+            in_wd = 7; in_ht = 5; in_channels = 31; out_channels = 19;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 114: // in_ch 49: three groups and 1 tail tap, 27 outputs
+            in_wd = 6; in_ht = 6; in_channels = 49; out_channels = 27;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 115: // RGB stem, 3x3 stride 2, with two dead channels (huge
+                 // negative bias, shift past the fast requant) and one live
+                 // channel past the fast requant: on P4/S31 the short-row
+                 // kernel writes the dead ones as constants and requantizes
+                 // the live one in scalar. 65x33 gives 32x16 output pixels,
+                 // so each half of a split over the rows has the kernel's
+                 // minimum of 256.
+            in_wd = 65; in_ht = 33; in_channels = 3; out_channels = 32;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
+            break;
+        /* 116-118: P4/S31 long-run MAC (16+ tap groups) entered at the loop
+         * slots that cases 70-71 and 106-112 leave out */
+        case 116: // in_ch 272: 17 groups, 24 outputs
+            in_wd = 5; in_ht = 4; in_channels = 272; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 117: // in_ch 307: 19 groups and 3 tail taps, 21 outputs
+            in_wd = 6; in_ht = 3; in_channels = 307; out_channels = 21;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 118: // in_ch 336: 21 groups, 16 outputs
+            in_wd = 4; in_ht = 5; in_channels = 336; out_channels = 16;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 119-122: P4/S31 3x3 im2col batch with windows of 256 taps or more
+         * (the long-run MAC), entered at the loop slots that case 111 (in_ch
+         * 128) leaves out */
+        case 119: // in_ch 34: a 306-tap window, 19 groups
+            in_wd = 7; in_ht = 6; in_channels = 34; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 120: // in_ch 36: a 324-tap window, 20 groups
+            in_wd = 7; in_ht = 6; in_channels = 36; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 121: // in_ch 38: a 342-tap window, 21 groups
+            in_wd = 7; in_ht = 6; in_channels = 38; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 122: // in_ch 31: a 279-tap window, 17 groups
+            in_wd = 7; in_ht = 6; in_channels = 31; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 123-124: P4/S31 1x1 with a filter over one L1 panel (24 KB)
+         * and under the L2: each panel runs over all staged batches */
+        case 123: // 8x5, in_ch 200, 130 outputs (26 KB): 2 batches, a tail
+            in_wd = 8; in_ht = 5; in_channels = 200; out_channels = 130;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 124: // 6x6, in_ch 576, 52 outputs: panels of 40 channels
+            in_wd = 6; in_ht = 6; in_channels = 576; out_channels = 52;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 125-126: P4/S31 3x3 on the im2col batch: the vector requant with
+         * channels outside it (dead channels, a long shift) */
+        case 125: // no pad, 12x12x32 to 10x10x48: 6 full batches and a tail of 4
+            in_wd = 12; in_ht = 12; in_channels = 32; out_channels = 48;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 126: // pad 1, 9x7x24 to 9x7x40: border batches, two marked tiles
+            in_wd = 9; in_ht = 7; in_channels = 24; out_channels = 40;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 127-128: activation limits outside int16, as INT32_MIN and
+         * INT32_MAX. P4/S31 must keep every channel off the vector requant,
+         * which clamps in int16 lanes. */
+        case 127: // 1x1, 6x6x32 to 40 outputs: two batches and a tail of 4
+            in_wd = 6; in_ht = 6; in_channels = 32; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            activation_min = INT32_MIN; activation_max = INT32_MAX;
+            break;
+        case 128: // 3x3 im2col batch, no pad, 12x12x32 to 10x10x48
+            in_wd = 12; in_ht = 12; in_channels = 32; out_channels = 48;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            activation_min = INT32_MIN; activation_max = INT32_MAX;
+            break;
+        /* 129-130: P4/S31 vector requant at the int16 limit of its rounding
+         * term: shifts -19 and -20 with out_offset -128 and 127 */
+        case 129: // 3x3 im2col batch, no pad, 10x10x32 to 8x8x16, out_offset -128
+            in_wd = 10; in_ht = 10; in_channels = 32; out_channels = 16;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            out_offset = -128; activation_min = -128; activation_max = 127;
+            break;
+        case 130: // 1x1, 8x8x64 to 24 outputs, out_offset 127
+            in_wd = 8; in_ht = 8; in_channels = 64; out_channels = 24;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            out_offset = 127; activation_min = -128; activation_max = 127;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2631,6 +2791,57 @@ void esp_nn_conv_s8_test()
         /* Case 84: one shift outside the fast requant range */
         if (itr == 84) {
             out_shift[out_channels - 1] = -23;
+        }
+
+        /* Cases 108-110: dead channels (bias -2^30, shift -23 as in
+         * MobileNetV2) and a live channel with a shift past -21 */
+        if (itr == 108) {
+            bias[2] = -1073741824; out_shift[2] = -23;
+            bias[33] = -1073741824; out_shift[33] = -23;
+            out_shift[17] = -22;
+            out_mult[25] = 0x7fffffff;
+        }
+        if (itr == 109) {
+            bias[9] = -1073741824; out_shift[9] = -23;
+            out_shift[22] = -22;
+        }
+        if (itr == 110) {
+            bias[100] = -1073741824; out_shift[100] = -23;
+        }
+
+        if (itr == 115) {
+            bias[5] = -1073741824;
+            out_shift[5] = -25;
+            bias[20] = -1073741824;
+            out_shift[20] = -23;
+            /* Live, past the fast requant: the sums straddle a rounding
+             * step, so the channel is not a constant. */
+            bias[11] = 1 << 21;
+            out_shift[11] = -22;
+        }
+
+        /* Cases 125-126: 3x3 channels outside the vector requant */
+        if (itr == 125) {
+            bias[5] = -1073741824; out_shift[5] = -23;
+            out_shift[44] = -22;
+        }
+        if (itr == 126) {
+            bias[0] = -1073741824; out_shift[0] = -23;
+            out_mult[39] = 0x7fffffff;
+        }
+
+        /* Cases 129-130: shifts -19 and -20 keep the rounding term
+         * (1 + 2 * out_offset) << (rs - 14) at the int16 limit. A bias of
+         * 2^24 moves the outputs about 16 to 32 steps off out_offset, so they
+         * stay inside the activation range. Half a step more puts the bias
+         * on a rounding boundary, so the sums round both ways. */
+        if (itr == 129 || itr == 130) {
+            for (int i = 0; i < out_channels; ++i) {
+                const int rs = 19 + (i & 1);
+                out_shift[i] = -rs;
+                out_mult[i] = 0x7ff00000 + rand() % 0x70000;
+                bias[i] = (itr == 129 ? 1 : -1) * ((1 << 24) + (1 << (rs - 1)));
+            }
         }
 
         /* Case 16: override ALL data with exact YOLO Op[8] values */
