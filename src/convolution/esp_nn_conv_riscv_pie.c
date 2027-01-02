@@ -61,6 +61,12 @@
 #include "esp_nn_conv_oc16_riscv_pie.h"
 #include <esp_nn_multicore.h>
 
+/* The 1x1 scratch getter counts the split parts only where it expects a
+ * worker. Keep its condition in step with the worker's own. */
+#if ESP_NN_DUAL_CORE_SUPPORTED && !ESP_NN_PIE_WORKER_POSSIBLE
+#error "the 1x1 scratch getter does not count the dual-core worker"
+#endif
+
 void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                               const int8_t *input,
                               const data_dims_t *filter_dims,
@@ -1057,7 +1063,7 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
  * the 24 KB L1 budget). The batched path below reads every panel once per
  * 16-pixel batch, and once more for the pixel tail. The caller takes this
  * path when that makes two or more passes over the filter and the staging
- * of all full batches fits the getter's filter_scratch. Every full batch
+ * of all full batches fits conv_1x1_panel_major_limit(). Every full batch
  * is staged once, then each panel runs over all batches and the tail while
  * it stays in L1: the filter is read once per layer. The arithmetic per
  * output is unchanged, so the result is bit-identical.
@@ -1113,65 +1119,6 @@ static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
     }
 }
 
-/* Output channels per panel of the 1x1: as many whole 8-channel tiles as
- * fit 24 KB of filter (a panel edge inside a tile would send its channels
- * to the one-channel requant). */
-static inline int32_t conv_1x1_oc_tile(int32_t in_ch, int32_t out_ch)
-{
-    if (out_ch * in_ch <= 24 * 1024) {
-        return out_ch;
-    }
-    const int32_t oc_tile = ((24 * 1024) / in_ch) & ~7;
-    return oc_tile < 8 ? 8 : oc_tile;
-}
-
-/* Scratch of the batched 1x1 (in_ch >= 16): filter_sum (4 bytes per
- * channel), the requant table (12 bytes per channel), then the 16-byte
- * aligned staging. This is the staging offset with the worst alignment. */
-static inline int32_t conv_1x1_staging_offset(int32_t out_ch)
-{
-    return out_ch * 16 + 15;
-}
-
-/* Whether the batched 1x1 stages the whole map once and sweeps each panel
- * over all batches. It does when the filter spans more than one panel, it
- * is read at least twice, and the staging fits the getter's filter_scratch
- * (in_ch rounded to 8, times out_ch, plus the alignment margin). */
-static inline bool conv_1x1_use_panel_major(int32_t in_ch, int32_t out_ch,
-                                            int32_t total_pixels)
-{
-    const int32_t batched = total_pixels & ~15;
-    const int32_t filter_passes = batched / 16 + (batched < total_pixels);
-    const int32_t staging_end = conv_1x1_staging_offset(out_ch) +
-                                batched * in_ch;
-    const int32_t scratch_floor = ((in_ch + 7) & ~7) * out_ch + 32;
-    return conv_1x1_oc_tile(in_ch, out_ch) < out_ch && filter_passes >= 2 &&
-           staging_end <= scratch_floor;
-}
-
-/* Bytes of scratch esp_nn_conv_s8_1x1 uses for these dims. The getter
- * sizes for more (a filter copy this path does not make). The dual-core
- * splits size the worker's buffer with this instead, so that it stays in
- * internal RAM. */
-static int32_t conv_1x1_scratch_used(int32_t in_ch, int32_t out_ch,
-                                     int32_t out_stride, int32_t total_pixels)
-{
-    if (in_ch * out_ch >= 64 * 1024 && total_pixels <= 16 &&
-            out_stride == out_ch) {
-        return 0; /* filter-major: no scratch */
-    }
-    if (in_ch < 16) {
-        return out_ch * 16; /* staging is on the stack */
-    }
-    const int32_t batched = total_pixels & ~15;
-    if (batched == 0) {
-        return out_ch * 4; /* filter_sum only */
-    }
-    const int32_t staging = conv_1x1_use_panel_major(in_ch, out_ch, total_pixels) ?
-                            batched * in_ch : 16 * in_ch;
-    return conv_1x1_staging_offset(out_ch) + staging;
-}
-
 __attribute__ ((noinline))
 static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                const int8_t *input_data,
@@ -1225,8 +1172,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         int32_t pix = 0;
 
         /* Process batches of 16 pixels using QACC per-lane */
-        /* filter_sum, then the requant table: 16 of the 20 bytes per
-         * channel the getter gives this path. */
+        /* filter_sum, then the requant table: 16 bytes per channel, as
+         * conv_1x1_scratch_used counts them. */
         bool mixed;
         const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                 quant_data->mult, quant_data->shift, out_channels,
@@ -1284,8 +1231,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         const int32_t batched = total_pixels & ~15;
         if (batched > 0) {
             /* Scratch: filter_sum, the requant table (12 bytes per
-             * channel), then the staging. The getter's filter_scratch is
-             * at least 16 bytes per channel here (in_ch >= 16). */
+             * channel), then the staging. conv_1x1_scratch_used counts
+             * all three. */
             bool mixed;
             const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                     quant_data->mult, quant_data->shift, out_channels,
@@ -2459,7 +2406,7 @@ static bool conv_pie_rows_split(conv_s8_pie_fn_t fn,
         return false;
     }
     /* The worker's scratch, for its h0 rows. The padded kernel uses only
-     * filter_sum: the getter's filter copy would put the buffer in PSRAM. */
+     * filter_sum, so its size is conv_padded_scratch_used. */
     data_dims_t wout = *output_dims;
     wout.height = h0;
     const int32_t scratch_size = fn == esp_nn_conv_s8_padded ?
@@ -2550,7 +2497,7 @@ static bool conv_1x1_oc_split_wins(int32_t in_ch, const data_dims_t *output_dims
     if (out_ch < 64 && total <= 16) {
         return false;
     }
-    const int32_t half_filter = in_ch * (out_ch - ((out_ch / 2 + 4) & ~7));
+    const int32_t half_filter = in_ch * (out_ch - conv_1x1_oc_split_at(out_ch));
     return half_filter < 64 * 1024 || (out_ch >= 2 * in_ch && total > 32);
 }
 
@@ -2572,7 +2519,7 @@ static bool conv_1x1_oc_split(const data_dims_t *input_dims,
 {
     const int32_t out_ch = output_dims->channels;
     const int32_t in_ch = input_dims->channels;
-    const int32_t oc0 = (out_ch / 2 + 4) & ~7;
+    const int32_t oc0 = conv_1x1_oc_split_at(out_ch);
     if (oc0 == 0 || !esp_nn_dual_core_begin()) {
         return false;
     }

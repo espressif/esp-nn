@@ -18,50 +18,14 @@
 #include <esp_nn_multicore.h>
 #include "esp_nn_fc_internal.h"
 
+/* The batch scratch getter counts the worker's floor only where it expects
+ * a worker. Keep its condition in step with the worker's own. */
+#if ESP_NN_DUAL_CORE_SUPPORTED && !ESP_NN_FC_WORKER_POSSIBLE
+#error "the batch scratch getter does not count the dual-core worker"
+#endif
+
 /* The ANSI build (CONFIG_NN_ANSI_C) still compiles this file. */
 #if ESP_NN_FC_BATCH_VIA_CONV
-
-/* Measured ESP32-S3 floors. One core beats the S3 fully connected kernel
- * from batch 3, input 8, and output 8. Batch 1 and 2 are faster only when
- * the shared 1x1 kernel splits across both cores: the row length is a
- * multiple of 8, filter bytes are above 24 KiB, and there are at least 32
- * outputs. The filter and output numbers match the split in
- * esp_nn_conv_esp32s3.c. esp_nn_dual_core_active() means the worker exists.
- * That kernel still runs the same shape on one core when its worker scratch
- * does not fit, or when esp_nn_dual_core_begin() refuses a nested call or a
- * call already on the worker's core. Those one-core shapes lose to fully
- * connected. This gate cannot see that refusal. */
-enum {
-    ESP_NN_FC_S3_MIN_BATCH = 3,
-    ESP_NN_FC_S3_MIN_ROW = 8,
-    ESP_NN_FC_S3_MIN_OUT = 8,
-    ESP_NN_FC_S3_DUAL_MIN_OUT = 32,
-    ESP_NN_FC_S3_DUAL_MIN_FILTER_BYTES = 24 * 1024,
-};
-
-/* ESP32-P4 floors. A row shorter than 8 or fewer than 4 outputs stay off
- * this path. On one core the 1x1 wins from a batch of 16: that is one
- * 16-pixel batch of the PIE 1x1, and smaller batches lose to the
- * weight-stationary fully connected kernel. With the worker active the
- * same batch of 16 holds when the row is at least 16, because below that
- * batch the two-core fully connected split is faster. A shorter row never
- * takes that split, so a batch of 4 with at least 32 outputs stays on the
- * 1x1. Long rows checked on a rev v3.2 board at 400 MHz; the short-row
- * case on a rev v3.1 board at 400 MHz.
- *
- * ESP32-S31 uses the same PIE kernels and these floors. It was not swept:
- * no S31 board was available. The P4 numbers are the starting point, and a
- * sweep there is the right next check. A floor that does not match the S31
- * only selects the other kernel. The output is the same, and the call can
- * be slower than that other kernel. */
-enum {
-    ESP_NN_FC_P4_MIN_BATCH = 16,
-    ESP_NN_FC_P4_DUAL_MIN_BATCH = 4,
-    ESP_NN_FC_P4_DUAL_MIN_OUT = 32,
-    ESP_NN_FC_P4_DUAL_MAX_ROW = 16,
-    ESP_NN_FC_P4_MIN_ROW = 8,
-    ESP_NN_FC_P4_MIN_OUT = 4,
-};
 
 /* Performance only. The S3 1x1 fast path and its dual-core split store the
  * output 8 bytes at a time. Other outputs take the slower C path there,
@@ -76,42 +40,16 @@ static int fc_out_aligned(const int8_t *out_data)
 #endif
 }
 
-/* Performance only. Correctness checks stay in the caller. */
+/* Performance only. Correctness checks stay in the caller. The worker is
+ * queried only for the shapes that win just with it. */
 static int fc_conv_shape_wins(int32_t batches, uint16_t row_len,
                               uint16_t out_channels)
 {
-#if defined(CONFIG_NN_OPTIMIZED) && defined(CONFIG_IDF_TARGET_ESP32S3)
-    if (row_len < ESP_NN_FC_S3_MIN_ROW) {
-        return 0;
-    }
-    if (batches >= ESP_NN_FC_S3_MIN_BATCH &&
-            out_channels >= ESP_NN_FC_S3_MIN_OUT) {
+    if (esp_nn_fc_conv_shape_wins(batches, row_len, out_channels, 0)) {
         return 1;
     }
-    if (batches >= 1 && batches < ESP_NN_FC_S3_MIN_BATCH &&
-            (row_len & 7) == 0 &&
-            out_channels >= ESP_NN_FC_S3_DUAL_MIN_OUT &&
-            (uint32_t) row_len * (uint32_t) out_channels >
-                (uint32_t) ESP_NN_FC_S3_DUAL_MIN_FILTER_BYTES &&
-            esp_nn_dual_core_active()) {
-        return 1;
-    }
-    return 0;
-#elif defined(CONFIG_NN_OPTIMIZED) && \
-        (defined(CONFIG_IDF_TARGET_ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32S31))
-    if (row_len < ESP_NN_FC_P4_MIN_ROW || out_channels < ESP_NN_FC_P4_MIN_OUT) {
-        return 0;
-    }
-    if (batches >= ESP_NN_FC_P4_MIN_BATCH) {
-        return 1;
-    }
-    return batches >= ESP_NN_FC_P4_DUAL_MIN_BATCH &&
-            out_channels >= ESP_NN_FC_P4_DUAL_MIN_OUT &&
-            row_len < ESP_NN_FC_P4_DUAL_MAX_ROW &&
+    return esp_nn_fc_conv_shape_wins(batches, row_len, out_channels, 1) &&
             esp_nn_dual_core_active();
-#else
-#error "esp_nn_fc_batch_conv.c is built only for the optimized S3 and PIE targets"
-#endif
 }
 
 /* The buffer is usable when this 1x1 shape needs workspace, the pointer is

@@ -1558,8 +1558,9 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 139; itr++) {
+    for (int itr = 0; itr < 143; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
+        int8_t *scratch_guard = NULL; /* guard band after the reported size */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
         out_offset = 3;
@@ -2701,6 +2702,35 @@ void esp_nn_conv_s8_test()
             filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
             stride_wd = 1; stride_ht = 1;
             break;
+        /* 139-140: P4/S31 1x1 parts that the calling core runs on the
+         * layer's scratch. They use more than the whole map would on one
+         * core, and the getter must cover them. */
+        case 139: // 8x8x528 to 48: the whole map stages per batch, the
+                  // caller's 4-row half takes panel-major
+            in_wd = 8; in_ht = 8; in_channels = 528; out_channels = 48;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 140: // 4x4x128 to 512: filter-major on one core, the channel
+                  // split's caller half batches 16 pixels
+            in_wd = 4; in_ht = 4; in_channels = 128; out_channels = 512;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 141-142: the largest shapes that the scratch getters size as
+         * using no scratch (the guard checks them on P4 and S31). */
+        case 141: // no pad, 5x1 filter over 3 channels: a 15-value window
+            in_wd = 9; in_ht = 6; in_channels = 3; out_channels = 12;
+            filter_ht = 1; filter_wd = 5; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 142: // grouped, 5x3 filter over 3 channels per group: filter
+                  // rows of 15 values, so the reference grouped loop runs
+            in_wd = 8; in_ht = 7; in_channels = 6; out_channels = 8;
+            groups = 2;
+            filter_ht = 3; filter_wd = 5; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2996,21 +3026,28 @@ void esp_nn_conv_s8_test()
         if (scratch_buf_size > 0) {
             /* Case 60: the scratch pointer is not 16-byte aligned. */
             const int scratch_misalign = itr == 60 ? 4 : 0;
-            scratch_buf = ESP_NN_TEST_ALLOC(scratch_buf_size + 48 + scratch_misalign);
+            scratch_buf = ESP_NN_TEST_ALLOC(scratch_buf_size + 48 + scratch_misalign +
+                                            SCRATCH_GUARD_SZ);
             if (scratch_buf == NULL) {
                 TEST_SKIP("[%3d] scratch_buf alloc failed size %d\n",
                           itr, scratch_buf_size);
                 goto conv_s8_cleanup;
             }
             int align_sz = 16 - (((int32_t) scratch_buf) & 0xf);
+            int8_t *scratch_start;
             if (itr == 59) {
                 /* Scratch 2 bytes past a 16-byte boundary, guarded in front. */
                 scratch_front = (int8_t *) scratch_buf + align_sz;
                 memset(scratch_front, 0xA5, 18);
-                esp_nn_set_conv_scratch_buf(scratch_front + 18);
+                scratch_start = scratch_front + 18;
             } else {
-                esp_nn_set_conv_scratch_buf(scratch_buf + align_sz + scratch_misalign);
+                scratch_start = (int8_t *) scratch_buf + align_sz + scratch_misalign;
             }
+            esp_nn_set_conv_scratch_buf(scratch_start);
+            /* Guard right at the reported size: a kernel that writes past
+             * it fails here, not only when it reaches the heap. */
+            scratch_guard = scratch_start + scratch_buf_size;
+            memset(scratch_guard, SCRATCH_GUARD_BYTE, SCRATCH_GUARD_SZ);
         }
 #if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
         /* 27/28: batched tail; 31: OC-panel driver, both with a preferred buffer. */
@@ -3032,12 +3069,12 @@ void esp_nn_conv_s8_test()
         memset(out_data_opt, 0x5a, out_size);
 
 #if ESP_NN_DUAL_CORE_SUPPORTED
-        /* Cases 131-138 split across both cores. Restart the worker so it
+        /* Cases 131-140 split across both cores. Restart the worker so it
          * has no scratch yet: a request smaller than the worker's use then
          * overruns its buffer, instead of reusing a larger one. */
         bool split_expected = false;
         uint32_t worker_jobs = 0;
-        if (itr >= 131 && esp_nn_dual_core_active() &&
+        if (itr >= 131 && itr <= 140 && esp_nn_dual_core_active() &&
                 !esp_nn_test_worker_shared) {
             esp_nn_test_note_worker_stack();
             esp_nn_dual_core_disable();
@@ -3093,6 +3130,21 @@ void esp_nn_conv_s8_test()
                           " scratch pointer\n", itr, 18 - i);
                 goto conv_s8_cleanup;
             }
+        }
+
+        /* Scan the whole guard: the extent, not just the first hit. */
+        int scratch_overflow = 0;
+        for (int i = 0; scratch_guard && i < SCRATCH_GUARD_SZ; i++) {
+            if (scratch_guard[i] != (int8_t) SCRATCH_GUARD_BYTE) {
+                scratch_overflow = i + 1;
+            }
+        }
+        if (scratch_overflow) {
+            TEST_FAIL("[%3d] scratch overflow: wrote at least %d bytes past"
+                      " reported size %d [out: (%3d,%3d,%3d), filter: (%d, %d,%3d)]\n",
+                      itr, scratch_overflow, scratch_buf_size, out_wd, out_ht,
+                      out_channels, filter_wd, filter_ht, in_channels);
+            goto conv_s8_cleanup;
         }
 
         bool ret = CHECK_EQUAL(out_data_c, out_data_opt, out_size);
