@@ -14,23 +14,55 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include <esp_nn_defs.h>
 #include <esp_nn_ansi_headers.h>
 
 #include <common_functions.h>
+#include "esp_nn_scratch_ptr.h"
+
+/* 1x1 convolution, four pixels and four output channels at a time, in
+ * esp_nn_conv_s8_1x1_4px. It interleaves four input pixels in the scratch
+ * buffer. Without a buffer the 1x1 path below runs, with the same output. The
+ * ESP32-P4 and ESP32-S31 have their own 1x1 kernels.
+ * The size does not depend on __riscv, so that a Linux build of this file for
+ * one of these chips reports what the device needs. */
+#if !defined(SKIP_NUDGE) && !defined(CONFIG_NN_SKIP_NUDGE) && !defined(__XTENSA__) && \
+        !defined(CONFIG_IDF_TARGET_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32S2) && \
+        !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32P4) && \
+        !defined(CONFIG_IDF_TARGET_ESP32S31)
+#define CONV_1X1_4PX 1
+#define CONV_1X1_4PX_MAX_IN_CH 256
+#define CONV_1X1_4PX_MIN_OUT_CH 8       /* packing the input costs more than it saves below this */
+ESP_NN_SCRATCH_PTR(int16_t *, conv_1x1_pack);
+#endif
 
 int esp_nn_get_conv_scratch_size_opt(const data_dims_t *input_dims,
                                      const data_dims_t *filter_dims,
                                      const data_dims_t *output_dims,
                                      const conv_params_t *conv_params)
 {
+#if CONV_1X1_4PX
+    const int32_t in_channels = input_dims->channels;
+    const int32_t out_channels = output_dims->channels;
+    if (filter_dims->width == 1 && filter_dims->height == 1 &&
+        in_channels == filter_dims->channels &&
+        in_channels >= 4 && in_channels <= CONV_1X1_4PX_MAX_IN_CH && in_channels % 4 == 0 &&
+        out_channels >= CONV_1X1_4PX_MIN_OUT_CH && out_channels % 4 == 0 &&
+        output_dims->width * output_dims->height >= 4 &&
+        conv_params->padding.width == 0 && conv_params->padding.height == 0) {
+        return 4 * in_channels * (int) sizeof(int16_t);
+    }
+#endif
     return 0;
 }
 
 void esp_nn_set_conv_scratch_buf_opt(const void *buf)
 {
-
+#if CONV_1X1_4PX
+    ESP_NN_SCRATCH_SET(conv_1x1_pack, (int16_t *) buf);
+#endif
 }
 
 #if defined(__riscv)
@@ -161,6 +193,220 @@ static inline int8_t esp_nn_conv_finish_1ch(int32_t conv_out, const int32_t *bia
  */
 #define CONV_CACHE_BYTES (16 * 1024)
 #define CONV_1X1_MIN_IN_CH 32      /* for a single output pixel */
+
+#if CONV_1X1_4PX
+/* acc[j][i] = sum over k of in[4 * k + i] * filter[j * len + k]: four pixels
+ * (i) by four output channels (j). Every input and every weight is loaded
+ * once for four products. len is a multiple of 4. */
+__NN_FORCE_INLINE__ void esp_nn_conv_1x1_acc_4x4(const int16_t *in, const int8_t *filter,
+                                                 const int32_t len, int32_t acc[4][4])
+{
+#if defined(__riscv_mul) && defined(__OPTIMIZE__) && !defined(__clang__)
+    /* 16 accumulators, 5 pointers, 4 inputs, a weight and a product: 27
+     * registers, all that is left with a frame pointer. The end pointer stays
+     * on the stack, and ra is a scratch register here. */
+    const int8_t *filter1 = filter + len;
+    const int8_t *filter2 = filter1 + len;
+    const int8_t *filter3 = filter2 + len;
+    const int16_t *end = in + 4 * len;
+    __asm__ volatile (
+        "li %0,0\n"
+        "li %1,0\n"
+        "li %2,0\n"
+        "li %3,0\n"
+        "li %4,0\n"
+        "li %5,0\n"
+        "li %6,0\n"
+        "li %7,0\n"
+        "li %8,0\n"
+        "li %9,0\n"
+        "li %10,0\n"
+        "li %11,0\n"
+        "li %12,0\n"
+        "li %13,0\n"
+        "li %14,0\n"
+        "li %15,0\n"
+        "1:\n"
+        ".irp off,0,8,0,8\n"
+        "lb t4,0(%17)\n"
+        "lh t0,\\off+0(%16)\n"
+        "lh t1,\\off+2(%16)\n"
+        "lh t2,\\off+4(%16)\n"
+        "lh t3,\\off+6(%16)\n"
+        "addi %17,%17,1\n"
+        "mul ra,t0,t4\n"
+        "add %0,%0,ra\n"
+        "mul ra,t1,t4\n"
+        "add %1,%1,ra\n"
+        "mul ra,t2,t4\n"
+        "add %2,%2,ra\n"
+        "mul ra,t3,t4\n"
+        "add %3,%3,ra\n"
+        "lb t4,0(%18)\n"
+        "addi %18,%18,1\n"
+        "mul ra,t0,t4\n"
+        "add %4,%4,ra\n"
+        "mul ra,t1,t4\n"
+        "add %5,%5,ra\n"
+        "mul ra,t2,t4\n"
+        "add %6,%6,ra\n"
+        "mul ra,t3,t4\n"
+        "add %7,%7,ra\n"
+        "lb t4,0(%19)\n"
+        "addi %19,%19,1\n"
+        "mul ra,t0,t4\n"
+        "add %8,%8,ra\n"
+        "mul ra,t1,t4\n"
+        "add %9,%9,ra\n"
+        "mul ra,t2,t4\n"
+        "add %10,%10,ra\n"
+        "mul ra,t3,t4\n"
+        "add %11,%11,ra\n"
+        "lb t4,0(%20)\n"
+        "addi %20,%20,1\n"
+        "mul ra,t0,t4\n"
+        "add %12,%12,ra\n"
+        "mul ra,t1,t4\n"
+        "add %13,%13,ra\n"
+        "mul ra,t2,t4\n"
+        "add %14,%14,ra\n"
+        "mul ra,t3,t4\n"
+        "add %15,%15,ra\n"
+        ".if \\off\n"
+        "addi %16,%16,16\n"
+        ".endif\n"
+        ".endr\n"
+        "lw ra,%21\n"
+        "bne %16,ra,1b\n"
+        : "=&r"(acc[0][0]), "=&r"(acc[0][1]), "=&r"(acc[0][2]), "=&r"(acc[0][3]),
+          "=&r"(acc[1][0]), "=&r"(acc[1][1]), "=&r"(acc[1][2]), "=&r"(acc[1][3]),
+          "=&r"(acc[2][0]), "=&r"(acc[2][1]), "=&r"(acc[2][2]), "=&r"(acc[2][3]),
+          "=&r"(acc[3][0]), "=&r"(acc[3][1]), "=&r"(acc[3][2]), "=&r"(acc[3][3]),
+          "+&r"(in), "+&r"(filter), "+&r"(filter1), "+&r"(filter2), "+&r"(filter3)
+        : "m"(end)
+        : "memory", "t0", "t1", "t2", "t3", "t4", "ra");
+#else
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            acc[j][i] = 0;
+        }
+    }
+    for (int32_t k = 0; k < len; k++) {
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                acc[j][i] += in[4 * k + i] * filter[j * len + k];
+            }
+        }
+    }
+#endif
+}
+
+/* esp_nn_requantize() for a right shift of 1 to 29 and |val| < 2^27, with both
+ * roundings in one shift. high = floor(val * mult / 2^30) fits in 28 bits. The
+ * doubling high multiply rounds to (high + 1) >> 1, and the rounding division
+ * by 2^shift of that is (high + 1 + 2^shift - 2 * (high < 0)) >> (shift + 1). */
+__NN_FORCE_INLINE__ int32_t esp_nn_requantize_1shift(int32_t val, int32_t mult, int32_t shift)
+{
+    const int32_t high = (int32_t) (((int64_t) (val * 4) * mult) >> 32);
+    return (high + (1 + (1 << shift)) - 2 * (high < 0)) >> (shift + 1);
+}
+
+/* Bias, requantize, clamp and store four pixels of four output channels. */
+__attribute__ ((noinline))
+static void esp_nn_conv_1x1_store_4x4(int32_t acc[4][4], int8_t *out_data,
+                                      const int32_t out_channels, const int32_t *bias,
+                                      const quant_data_t *quant_data, const int32_t ch,
+                                      const conv_params_t *conv_params)
+{
+    const int32_t out_offset = conv_params->out_offset;
+    const int32_t activation_min = conv_params->activation.min;
+    const int32_t activation_max = conv_params->activation.max;
+    for (int j = 0; j < 4; j++) {
+        const int32_t mult = quant_data->mult[ch + j];
+        const int32_t shift = -quant_data->shift[ch + j];
+        const int32_t ch_bias = bias ? bias[ch + j] : 0;
+        if (shift >= 1 && shift <= 29 && ch_bias >= -(1 << 26) && ch_bias <= (1 << 26)) {
+            /* 255 * 128 * CONV_1X1_4PX_MAX_IN_CH + 2^26 < 2^27 */
+#pragma GCC unroll 4
+            for (int i = 0; i < 4; i++) {
+                int32_t out = esp_nn_requantize_1shift(acc[j][i] + ch_bias, mult, shift);
+                out += out_offset;
+                out = max(out, activation_min);
+                out = min(out, activation_max);
+                out_data[i * out_channels + j] = (int8_t) out;
+            }
+        } else {
+            for (int i = 0; i < 4; i++) {
+                out_data[i * out_channels + j] = esp_nn_conv_finish_1ch(acc[j][i], bias, ch + j,
+                                                                       conv_params, quant_data);
+            }
+        }
+    }
+}
+
+__attribute__ ((noinline))
+static void esp_nn_conv_s8_1x1_4px(const data_dims_t *input_dims,
+                                   const int8_t *input_data,
+                                   const int8_t *filter_data,
+                                   const int32_t *bias,
+                                   const data_dims_t *output_dims,
+                                   int8_t *out_data,
+                                   const conv_params_t *conv_params,
+                                   const quant_data_t *quant_data,
+                                   int16_t *pack)
+{
+    const int32_t in_channels = input_dims->channels;
+    const int32_t out_channels = output_dims->channels;
+    const int32_t out_wd = output_dims->width;
+    const int32_t out_pixels = out_wd * output_dims->height;
+    const int32_t input_offset = conv_params->in_offset;
+    const int32_t x_step = conv_params->stride.width * in_channels;
+    const int32_t y_step = conv_params->stride.height * input_dims->width * in_channels;
+    /* Output channels whose filters fill half of the cache. The other half is
+     * for the code and the input. They are computed for all pixels before the
+     * next ones, so weights in flash are read from flash once. */
+    const int32_t tile = max(4, CONV_CACHE_BYTES / (8 * in_channels) * 4);
+
+    for (int32_t first = 0; first < out_channels; first += tile) {
+        const int32_t last = min(out_channels, first + tile);
+        int32_t pixel = 0;
+        for (; pixel <= out_pixels - 4; pixel += 4) {
+            const int8_t *in[4];
+            for (int i = 0; i < 4; i++) {
+                const int32_t out_y = (pixel + i) / out_wd;
+                const int32_t out_x = (pixel + i) - out_y * out_wd;
+                in[i] = input_data + out_y * y_step + out_x * x_step;
+            }
+            for (int32_t k = 0; k < in_channels; k++) {
+#pragma GCC unroll 4
+                for (int i = 0; i < 4; i++) {
+                    pack[4 * k + i] = in[i][k] + input_offset;
+                }
+            }
+            for (int32_t ch = first; ch < last; ch += 4) {
+                int32_t acc[4][4];
+                esp_nn_conv_1x1_acc_4x4(pack, filter_data + ch * in_channels, in_channels, acc);
+                esp_nn_conv_1x1_store_4x4(acc, out_data + pixel * out_channels + ch, out_channels,
+                                          bias, quant_data, ch, conv_params);
+            }
+        }
+        for (; pixel < out_pixels; pixel++) {
+            const int32_t out_y = pixel / out_wd;
+            const int32_t out_x = pixel - out_y * out_wd;
+            const int8_t *input_ptr = input_data + out_y * y_step + out_x * x_step;
+            for (int32_t ch = first; ch < last; ch += 4) {
+                int32_t acc[4] = {0, 0, 0, 0};
+                esp_nn_conv_acc_4ch(input_ptr, filter_data + ch * in_channels, in_channels,
+                                    in_channels, input_offset, acc);
+                esp_nn_conv_store_4ch(acc, bias ? bias + ch : NULL, quant_data->mult + ch,
+                                      quant_data->shift + ch, conv_params->out_offset,
+                                      conv_params->activation.min, conv_params->activation.max,
+                                      out_data + pixel * out_channels + ch);
+            }
+        }
+    }
+}
+#endif /* CONV_1X1_4PX */
 
 __attribute__ ((noinline))
 static void esp_nn_conv_s8_1x1_by_channel(const data_dims_t *input_dims,
@@ -396,6 +642,17 @@ void esp_nn_conv_s8_opt(const data_dims_t *input_dims,
             /* The 1x1 path does not handle padding. Padded 1x1 takes the general path. */
             if (filter_wd == 1 && filter_ht == 1 &&
                 conv_params->padding.width == 0 && conv_params->padding.height == 0) {
+#if CONV_1X1_4PX
+                int16_t *pack = ESP_NN_SCRATCH_GET(conv_1x1_pack);
+                if (pack && ((uintptr_t) pack & 1) == 0 &&
+                    conv_params->in_offset >= -127 && conv_params->in_offset <= 128 &&
+                    esp_nn_get_conv_scratch_size_opt(input_dims, filter_dims, output_dims,
+                                                     conv_params) > 0) {
+                    esp_nn_conv_s8_1x1_4px(input_dims, input_data, filter_data, bias, output_dims,
+                                           out_data, conv_params, quant_data, pack);
+                    return;
+                }
+#endif
                 esp_nn_conv_s8_1x1_by_channel(input_dims, input_data, filter_data, bias,
                                               output_dims, out_data, conv_params, quant_data);
             } else {
