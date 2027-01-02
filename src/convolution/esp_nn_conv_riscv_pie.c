@@ -2618,8 +2618,10 @@ static bool conv_1x1_oc_split(const data_dims_t *input_dims,
  *   faster than two cores without it.
  * - With in_ch not a multiple of 16, one core with the batch is faster at
  *   every output width (1.27x or more).
- * - Otherwise two cores are about as fast or faster, up to 1.8x at
- *   in_ch 256 and 256 outputs.
+ * - Otherwise two cores win only with a filter of 64 KB or more: 5x4 to
+ *   6x5 maps with filters of 128 KB or more ran in 0.56x to 0.78x the
+ *   time. 16 pixels with 40 to 56 outputs and a filter up to 14 KB ran
+ *   2.3x to 4x slower split.
  * The split still wins in two cases, P4 rev v3.2 with the worker on:
  * - 16 pixels with a filter of 64 KB or more take the filter-major path,
  *   which does not batch: 1.7x to 1.9x faster split.
@@ -2636,7 +2638,8 @@ static bool conv_1x1_split_wins(int32_t in_ch, const data_dims_t *output_dims)
     if (total < 16 || worker >= 16) {
         return true;
     }
-    if (output_dims->channels > 32 && (in_ch & 15) == 0) {
+    if (output_dims->channels > 32 && (in_ch & 15) == 0 &&
+            (int32_t)in_ch * output_dims->channels >= 64 * 1024) {
         return true;
     }
     if ((int32_t)in_ch * output_dims->channels >= 64 * 1024 && total <= 16) {
