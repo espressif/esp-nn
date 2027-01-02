@@ -297,6 +297,13 @@ static inline int esp_nn_conv_s8_im2col_s3_scratch_size(int row_bytes,
            esp_nn_conv_1x1_batched_work_bytes(wla, out_ch) + 64;
 }
 
+/* Scratch of the 1x1 fallback kernel (esp_nn_conv_s8_1x1): 128 bytes per
+ * group of 8 input channels, all groups at once, plus alignment. */
+static inline int esp_nn_conv_s8_1x1_fallback_scratch(int in_channels)
+{
+    return (in_channels / 8) * 128 + 64;
+}
+
 /* Scratch requirement of esp_nn_conv_s8_esp32s3(). The public getter in
  * esp_nn_scratch_sizes_esp32s3.c wraps this; the kernel calls it directly
  * so it stays inlined into the dispatch. */
@@ -312,6 +319,11 @@ static inline int esp_nn_conv_scratch_size_esp32s3_impl(const data_dims_t *input
             input_dims->channels % filter_dims->channels == 0) {
         const int32_t groups_ = input_dims->channels / filter_dims->channels;
         if (groups_ > 1 && output_dims->channels % groups_ == 0) {
+            if ((int32_t)filter_dims->width * filter_dims->channels < 16) {
+                /* The repack declines these rows and the reference
+                 * grouped loop runs without scratch. */
+                return 0;
+            }
             data_dims_t in_g_ = *input_dims;
             data_dims_t out_g_ = *output_dims;
             in_g_.channels = filter_dims->channels;
@@ -352,6 +364,10 @@ static inline int esp_nn_conv_scratch_size_esp32s3_impl(const data_dims_t *input
     int align_buf_size = 64; /* alignment (16) + assembly pre/post access margin (48) */
     if ((filter_wd == 1 && filter_ht == 1 && pad_wd == 0 && pad_ht == 0) &&
             (stride_wd == 1 && stride_ht == 1)) {
+        if (in_ch % 8) {
+            /* Only the fallback kernel takes these channel counts. */
+            return esp_nn_conv_s8_1x1_fallback_scratch(in_ch);
+        }
         /* Transpose buffer is used by both 1x1 kernels; the filter is not
          * copied by either, so no filter term. */
         int transpose_buf_size = 2 * (8 * new_channels);

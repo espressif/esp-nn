@@ -12,6 +12,22 @@ extern uint32_t esp_nn_test_passed;
 extern uint32_t esp_nn_test_failed;
 extern uint32_t esp_nn_test_skipped;
 
+/* Set while another task runs esp-nn kernels next to the suite (the
+ * dual-core contention test). Suites must not restart the dual-core
+ * worker then: esp_nn_dual_core_disable() needs no other task in esp-nn. */
+extern volatile int esp_nn_test_worker_shared;
+
+/* The dual-core worker's lowest free stack in bytes over the suites so
+ * far (UINT32_MAX before the first reading). Suites call
+ * esp_nn_test_note_worker_stack() before esp_nn_dual_core_disable(),
+ * which deletes the worker and its high-water mark. */
+extern uint32_t esp_nn_test_worker_stack_min;
+void esp_nn_test_note_worker_stack(void);
+
+/* Jobs the dual-core worker has finished (esp-nn built with
+ * ESP_NN_TEST_HOOKS, as in test_app). */
+extern volatile uint32_t esp_nn_test_worker_jobs;
+
 void esp_nn_test_pass(void);
 void esp_nn_test_fail(void);
 void esp_nn_test_skip(void);

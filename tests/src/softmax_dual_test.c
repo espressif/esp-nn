@@ -38,8 +38,6 @@
 
 #if ESP_NN_DUAL_CORE_SUPPORTED
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "sdkconfig.h"
 
 static uint32_t sm_rng;
@@ -216,6 +214,7 @@ static int sm_check_case(const char *name, int height, int width, int align_off,
     esp_nn_softmax_s8_ansi(in, height, width, mult, shift, diff_min, ansi);
 
     const uint32_t slices_before_off = esp_nn_softmax_worker_slices;
+    esp_nn_test_note_worker_stack();
     esp_nn_dual_core_disable();
     esp_nn_softmax_s8(in, height, width, mult, shift, diff_min, off);
     if (esp_nn_softmax_worker_slices != slices_before_off) {
@@ -304,16 +303,9 @@ void esp_nn_softmax_dual_core_s8_test(void)
         return;
     }
 
-    /* The worker's lowest free stack over the suites so far. The cases
-     * below disable() and start a new worker, which resets the mark. */
-#ifdef CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE
-    TaskHandle_t worker = xTaskGetHandle("esp_nn_worker");
-    if (worker != NULL) {
-        printf("WORKER_STACK: min_free=%u of %u bytes\n",
-               (unsigned) uxTaskGetStackHighWaterMark(worker),
-               (unsigned) CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE);
-    }
-#endif
+    /* The cases below disable() and start a new worker, which resets its
+     * high-water mark. Each case notes the mark first, and dual_core
+     * prints the lowest one at the end. */
 
     if (esp_nn_get_softmax_scratch_size(8, 8) != ESP_NN_SOFTMAX_SCRATCH_BYTES ||
             esp_nn_get_softmax_scratch_size(1000, 64) != ESP_NN_SOFTMAX_SCRATCH_BYTES) {

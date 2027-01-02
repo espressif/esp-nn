@@ -61,6 +61,12 @@
 #include "esp_nn_conv_oc16_riscv_pie.h"
 #include <esp_nn_multicore.h>
 
+/* The 1x1 scratch getter counts the split parts only where it expects a
+ * worker. Keep its condition in step with the worker's own. */
+#if ESP_NN_DUAL_CORE_SUPPORTED && !ESP_NN_PIE_WORKER_POSSIBLE
+#error "the 1x1 scratch getter does not count the dual-core worker"
+#endif
+
 void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                               const int8_t *input,
                               const data_dims_t *filter_dims,
@@ -955,6 +961,7 @@ __attribute__((noinline))
 static void conv_1x1_batch16(const int8_t *input, const int8_t *filter_data,
                              const int32_t *filter_sum, const int32_t *bias,
                              int8_t *out, int32_t in_ch, int32_t out_ch,
+                             int32_t out_stride,
                              int32_t out_offset, const int32_t *out_mult,
                              const int32_t *out_shift, int32_t act_min,
                              int32_t act_max, const int32_t *tab,
@@ -964,7 +971,8 @@ static void conv_1x1_batch16(const int8_t *input, const int8_t *filter_data,
     qacc16_stage_pixels(input, in_ch, transposed);
     qacc16_run_channels_vrq(transposed, filter_data, in_ch, 0, out_ch,
                             filter_sum, bias, out_mult, out_shift, out,
-                            out_ch, out_offset, act_min, act_max, tab, mixed);
+                            out_stride, out_offset, act_min, act_max, tab,
+                            mixed);
 }
 
 /*
@@ -1055,7 +1063,7 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
  * the 24 KB L1 budget). The batched path below reads every panel once per
  * 16-pixel batch, and once more for the pixel tail. The caller takes this
  * path when that makes two or more passes over the filter and the staging
- * of all full batches fits the getter's filter_scratch. Every full batch
+ * of all full batches fits conv_1x1_panel_major_limit(). Every full batch
  * is staged once, then each panel runs over all batches and the tail while
  * it stays in L1: the filter is read once per layer. The arithmetic per
  * output is unchanged, so the result is bit-identical.
@@ -1064,6 +1072,7 @@ static void conv_1x1_stage16(const int8_t *input, int32_t in_ch,
 __attribute__((noinline))
 static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
                                  int32_t in_ch, int32_t out_ch,
+                                 int32_t out_stride,
                                  int32_t total_pixels, int32_t oc_tile,
                                  const int32_t *filter_sum,
                                  const int32_t *bias,
@@ -1085,7 +1094,7 @@ static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
             qacc16_run_channels_vrq_1x1(staging + b * batch_bytes, filter,
                                     in_ch, oc_base, oc_end, filter_sum, bias,
                                     quant_data->mult, quant_data->shift,
-                                    out + b * 16 * out_ch, out_ch,
+                                    out + b * 16 * out_stride, out_stride,
                                     out_offset, act_min, act_max, tab, mixed);
         }
         /* Pixel tail (< 16): one dot per output, as the per-pixel path. */
@@ -1104,7 +1113,7 @@ static void conv_1x1_panel_major(const int8_t *input, const int8_t *filter,
                 result += out_offset;
                 result = max(result, act_min);
                 result = min(result, act_max);
-                out[pix * out_ch + oc] = (int8_t) result;
+                out[pix * out_stride + oc] = (int8_t) result;
             }
         }
     }
@@ -1119,7 +1128,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                int8_t *out_data,
                                const conv_params_t *conv_params,
                                const quant_data_t *quant_data,
-                               void *scratch)
+                               void *scratch, int32_t out_stride)
 {
     const uint16_t input_wd = input_dims->width;
     const uint16_t in_channels = input_dims->channels;
@@ -1137,7 +1146,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
 
     const int32_t filter_bytes = in_channels * out_channels;
     const int32_t output_pixels = out_wd * out_ht;
-    if (filter_bytes >= 64 * 1024 && output_pixels <= 16) {
+    if (filter_bytes >= 64 * 1024 && output_pixels <= 16 &&
+            out_stride == out_channels) {
         conv_1x1_filter_major(input_dims, input_data, filter_data, bias,
                               output_dims, out_data, conv_params, quant_data);
         return;
@@ -1162,8 +1172,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         int32_t pix = 0;
 
         /* Process batches of 16 pixels using QACC per-lane */
-        /* filter_sum, then the requant table: 16 of the 20 bytes per
-         * channel the getter gives this path. */
+        /* filter_sum, then the requant table: 16 bytes per channel, as
+         * conv_1x1_scratch_used counts them. */
         bool mixed;
         const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                 quant_data->mult, quant_data->shift, out_channels,
@@ -1171,8 +1181,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                 filter_sum + out_channels, &mixed);
         for (; pix <= total_pixels - 16; pix += 16) {
             conv_1x1_batch16(input_data + pix * in_channels, filter_data,
-                             filter_sum, bias, out_data + pix * out_channels,
-                             in_channels, out_channels, out_offset,
+                             filter_sum, bias, out_data + pix * out_stride,
+                             in_channels, out_channels, out_stride, out_offset,
                              quant_data->mult, quant_data->shift,
                              activation_min, activation_max, tab, mixed);
         }
@@ -1193,7 +1203,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                 conv_out += out_offset;
                 conv_out = max(conv_out, activation_min);
                 conv_out = min(conv_out, activation_max);
-                out_data[pix * out_channels + oc] = (int8_t) conv_out;
+                out_data[pix * out_stride + oc] = (int8_t) conv_out;
                 filter_ptr += in_channels;
             }
         }
@@ -1205,15 +1215,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
      * the 64 KB L1 D-cache; filter data is fetched from memory once per
      * layer instead of once per pixel. Arithmetic order per output element
      * is unchanged: bit-identical results. */
-    int32_t oc_tile = out_channels;
-    if ((int32_t)out_channels * in_channels > 24 * 1024) {
-        /* Whole 8-channel tiles: a panel edge inside a tile would send
-         * its channels to the one-channel requant. */
-        oc_tile = ((24 * 1024) / in_channels) & ~7;
-        if (oc_tile < 8) {
-            oc_tile = 8;
-        }
-    }
+    const int32_t oc_tile = conv_1x1_oc_tile(in_channels, out_channels);
 
     int32_t loop_ht = out_ht;
     int32_t loop_wd = out_wd;
@@ -1229,8 +1231,8 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
         const int32_t batched = total_pixels & ~15;
         if (batched > 0) {
             /* Scratch: filter_sum, the requant table (12 bytes per
-             * channel), then the staging. The getter's filter_scratch is
-             * at least 16 bytes per channel here (in_ch >= 16). */
+             * channel), then the staging. conv_1x1_scratch_used counts
+             * all three. */
             bool mixed;
             const int32_t *tab = qacc16_vrq_table(filter_sum, bias,
                     quant_data->mult, quant_data->shift, out_channels,
@@ -1240,19 +1242,14 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                     + out_channels * 16 + 15)) & ~(uintptr_t)15);
             /* A filter larger than one panel (the L1 budget above) is
              * read from L2 or memory once per batch below, and once more
-             * for the pixel tail. With two or more such passes, and all
-             * the staging within the getter's filter_scratch (in_ch
-             * rounded to 8, times out_ch, plus the alignment margin),
-             * stage once and sweep each panel over all batches instead:
-             * the panel stays in L1 across the batches. */
-            const int32_t staging_end = (int32_t)(transposed - (int8_t *)scratch)
-                    + batched * in_channels;
-            const int32_t scratch_floor = ((in_channels + 7) & ~7) * out_channels + 32;
-            const int32_t filter_passes = batched / 16 + (batched < total_pixels);
-            if (oc_tile < out_channels && filter_passes >= 2 &&
-                    staging_end <= scratch_floor) {
+             * for the pixel tail. With two or more such passes, stage
+             * once and sweep each panel over all batches instead: the
+             * panel stays in L1 across the batches. */
+            if (conv_1x1_use_panel_major(in_channels, out_channels,
+                                         total_pixels)) {
                 conv_1x1_panel_major(input_data, filter_data, in_channels,
-                                     out_channels, total_pixels, oc_tile,
+                                     out_channels, out_stride, total_pixels,
+                                     oc_tile,
                                      filter_sum, bias, quant_data, out_data,
                                      out_offset, activation_min,
                                      activation_max, tab, mixed,
@@ -1260,7 +1257,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                 return;
             }
             for (int32_t pix = 0; pix < batched; pix += 16) {
-                int8_t *out_batch = out_data + pix * out_channels;
+                int8_t *out_batch = out_data + pix * out_stride;
                 /* Staged once per batch, then used by every panel. */
                 conv_1x1_stage16(input_data + pix * in_channels, in_channels,
                                  transposed);
@@ -1272,7 +1269,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
                                             filter_sum, bias,
                                             quant_data->mult,
                                             quant_data->shift, out_batch,
-                                            out_channels, out_offset,
+                                            out_stride, out_offset,
                                             activation_min, activation_max,
                                             tab, mixed);
                 }
@@ -1283,7 +1280,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
             /* Tail (< 16 pixels): fall through to the XACC path over a
              * single row of the remaining contiguous pixels. */
             input_data += batched * in_channels;
-            out_data += batched * out_channels;
+            out_data += batched * out_stride;
             loop_ht = 1;
             loop_wd = total_pixels - batched;
             loop_in_wd = loop_wd;
@@ -1299,7 +1296,7 @@ static void esp_nn_conv_s8_1x1(const data_dims_t *input_dims,
             filter_ptr = filter_data + oc_base * in_channels;
             const int8_t *input_base_ptr = input_data + (in_row * loop_in_wd + in_col) * in_channels;
             int8_t *out_ptr = out_data
-                    + ((int32_t)(in_row * loop_wd + in_col)) * out_channels + oc_base;
+                    + ((int32_t)(in_row * loop_wd + in_col)) * out_stride + oc_base;
             for (int32_t out_ch_idx = oc_base; out_ch_idx < oc_end; out_ch_idx++) {
                 /* initializations */
                 int32_t conv_out = 0;
@@ -1379,6 +1376,12 @@ skip_asm:
         }
     }
     }
+}
+
+/* Bytes of scratch esp_nn_conv_s8_padded uses: filter_sum only. */
+static inline int32_t conv_padded_scratch_used(int32_t out_ch)
+{
+    return out_ch * 4;
 }
 
 __attribute__ ((noinline))
@@ -2374,11 +2377,42 @@ static bool conv_pie_rows_split(conv_s8_pie_fn_t fn,
     const uint16_t h0 = out_ht / 2;
     const int32_t in_row_off =
             (int32_t)h0 * conv_params->stride.height - conv_params->padding.height;
-    if (out_ht < 4 || in_row_off < 0 || !esp_nn_dual_core_begin()) {
+    if (out_ht < 4 || in_row_off < 0) {
         return false;
     }
-    const int scratch_size = esp_nn_conv_scratch_size_riscv_pie_impl(
-            input_dims, filter_dims, output_dims, conv_params);
+    /* im2col runs 16-pixel batches. A half of 8 to 15 pixels runs one
+     * partial batch, which costs about as much as a full one. Split when
+     * the top half (the smaller one) has a full batch, or when the map has
+     * 17 to 31 pixels and a window of 64 taps or more. On P4 rev v3.2 that second case ran in 0.57x to 1.03x the
+     * time of one core. These ran slower split, so they stay on one core:
+     * - 4 rows of 4: each half has 8 pixels, so the split runs two
+     *   partial batches in place of one full batch, 1.2x to 2x.
+     * - Windows under 64 taps: up to 1.25x.
+     * - 32 pixels or more with no batch in the top half: up to 1.09x.
+     * Windows above ESP_NN_IM2COL_BATCH_MAX_WINDOW never batch, so they
+     * always split (0.53x to 0.65x). */
+    if (fn == esp_nn_conv_s8_im2col) {
+        const int32_t window = (int32_t)filter_dims->width *
+                filter_dims->height * input_dims->channels;
+        const int32_t total = (int32_t)out_ht * output_dims->width;
+        const bool top_batches = (int32_t)h0 * output_dims->width >= 16;
+        const bool small_map = total > 16 && total < 32 && window >= 64;
+        if (window <= ESP_NN_IM2COL_BATCH_MAX_WINDOW && !top_batches &&
+                !small_map) {
+            return false;
+        }
+    }
+    if (!esp_nn_dual_core_begin()) {
+        return false;
+    }
+    /* The worker's scratch, for its h0 rows. The padded kernel uses only
+     * filter_sum, so its size is conv_padded_scratch_used. */
+    data_dims_t wout = *output_dims;
+    wout.height = h0;
+    const int32_t scratch_size = fn == esp_nn_conv_s8_padded ?
+            conv_padded_scratch_used(output_dims->channels) :
+            esp_nn_conv_scratch_size_riscv_pie_impl(input_dims, filter_dims,
+                                                    &wout, conv_params);
     void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
     if (wscr == NULL) {
         esp_nn_dual_core_end();
@@ -2423,6 +2457,7 @@ typedef struct {
     const conv_params_t *conv_params;
     const quant_data_t *quant_data;
     void *scratch;
+    int32_t out_stride;
 } conv1x1_pie_mt_job_t;
 
 static void conv1x1_pie_mt_worker(void *p)
@@ -2430,7 +2465,96 @@ static void conv1x1_pie_mt_worker(void *p)
     const conv1x1_pie_mt_job_t *j = (const conv1x1_pie_mt_job_t *)p;
     esp_nn_conv_s8_1x1(&j->input_dims, j->input, j->filter_data, j->bias,
                        &j->output_dims, j->out_data, j->conv_params,
-                       j->quant_data, j->scratch);
+                       j->quant_data, j->scratch, j->out_stride);
+}
+
+/*
+ * Whether the dual-core 1x1 splits output channels instead of rows: on a
+ * small map (under 4 batches of 16 pixels) whose row halves would batch
+ * fewer pixels than the whole map. Each core then runs every pixel with
+ * full batching on half the output channels, and reads only its half of
+ * the filter. Measured on P4 rev v3.1 with the filter in PSRAM:
+ * - A half filter under 64 KB: the channel split is faster.
+ * - A larger half filter: the row split is faster on maps of up to 32
+ *   pixels. With 16 pixels its halves take the filter-major path.
+ * - Expansion layers (out_ch at least twice in_ch) on larger maps still
+ *   gain, for example 7x7x160 to 960 in 0.62x the time of the row split.
+ * - 16 pixels with 32 output channels: one core is faster. 33 to 63
+ *   outputs on 16 pixels were not measured with the channel split, so
+ *   they stay on one core too.
+ */
+static bool conv_1x1_oc_split_wins(int32_t in_ch, const data_dims_t *output_dims)
+{
+    const int32_t wd = output_dims->width;
+    const int32_t ht = output_dims->height;
+    const int32_t out_ch = output_dims->channels;
+    const int32_t total = wd * ht;
+    const int32_t h0 = ht / 2;
+    const int32_t row_batches = (h0 * wd) / 16 + ((ht - h0) * wd) / 16;
+    if (out_ch < 32 || total < 16 || total >= 64 || row_batches >= total / 16) {
+        return false;
+    }
+    if (out_ch < 64 && total <= 16) {
+        return false;
+    }
+    const int32_t half_filter = in_ch * (out_ch - conv_1x1_oc_split_at(out_ch));
+    return half_filter < 64 * 1024 || (out_ch >= 2 * in_ch && total > 32);
+}
+
+/* The output-channel split: the worker takes channels [0, oc0), this core
+ * the rest. oc0 is half of the channels, rounded to the nearest multiple of
+ * 8, the width of a requant tile. On P4 that split 46 channels 24 + 22 and
+ * ran in 0.81x the time of 16 + 30. Both write with the full pixel stride.
+ * This core's part uses scratch. Returns false when the worker is
+ * unavailable. */
+static bool conv_1x1_oc_split(const data_dims_t *input_dims,
+                              const int8_t *input,
+                              const int8_t *filter_data,
+                              const int32_t *bias,
+                              const data_dims_t *output_dims,
+                              int8_t *out_data,
+                              const conv_params_t *conv_params,
+                              const quant_data_t *quant_data,
+                              int16_t *scratch)
+{
+    const int32_t out_ch = output_dims->channels;
+    const int32_t in_ch = input_dims->channels;
+    const int32_t oc0 = conv_1x1_oc_split_at(out_ch);
+    if (oc0 == 0 || !esp_nn_dual_core_begin()) {
+        return false;
+    }
+    /* The worker runs the 1x1 on its oc0 channels. */
+    const int32_t scratch_size = conv_1x1_scratch_used(
+            in_ch, oc0, out_ch,
+            (int32_t)output_dims->width * output_dims->height);
+    void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
+    if (wscr == NULL) {
+        esp_nn_dual_core_end();
+        return false;
+    }
+    conv1x1_pie_mt_job_t job = {
+        .input_dims = *input_dims, .input = input,
+        .filter_data = filter_data, .bias = bias,
+        .output_dims = *output_dims, .out_data = out_data,
+        .conv_params = conv_params, .quant_data = quant_data,
+        .scratch = wscr, .out_stride = out_ch,
+    };
+    job.output_dims.channels = oc0;
+    if (!esp_nn_dual_core_run(conv1x1_pie_mt_worker, &job)) {
+        esp_nn_dual_core_end();
+        return false;
+    }
+    data_dims_t outd1 = *output_dims;
+    outd1.channels = out_ch - oc0;
+    const quant_data_t q1 = {
+        .shift = quant_data->shift + oc0, .mult = quant_data->mult + oc0,
+    };
+    esp_nn_conv_s8_1x1(input_dims, input, filter_data + oc0 * in_ch,
+                       bias ? bias + oc0 : NULL, &outd1, out_data + oc0,
+                       conv_params, &q1, scratch, out_ch);
+    esp_nn_dual_core_wait();
+    esp_nn_dual_core_end();
+    return true;
 }
 
 /*
@@ -2441,8 +2565,10 @@ static void conv1x1_pie_mt_worker(void *p)
  *   faster than two cores without it.
  * - With in_ch not a multiple of 16, one core with the batch is faster at
  *   every output width (1.27x or more).
- * - Otherwise two cores are about as fast or faster, up to 1.8x at
- *   in_ch 256 and 256 outputs.
+ * - Otherwise two cores win only with a filter of 64 KB or more: 5x4 to
+ *   6x5 maps with filters of 128 KB or more ran in 0.56x to 0.78x the
+ *   time. 16 pixels with 40 to 56 outputs and a filter up to 14 KB ran
+ *   2.3x to 4x slower split.
  * The split still wins in two cases, P4 rev v3.2 with the worker on:
  * - 16 pixels with a filter of 64 KB or more take the filter-major path,
  *   which does not batch: 1.7x to 1.9x faster split.
@@ -2459,7 +2585,8 @@ static bool conv_1x1_split_wins(int32_t in_ch, const data_dims_t *output_dims)
     if (total < 16 || worker >= 16) {
         return true;
     }
-    if (output_dims->channels > 32 && (in_ch & 15) == 0) {
+    if (output_dims->channels > 32 && (in_ch & 15) == 0 &&
+            (int32_t)in_ch * output_dims->channels >= 64 * 1024) {
         return true;
     }
     if ((int32_t)in_ch * output_dims->channels >= 64 * 1024 && total <= 16) {
@@ -2534,22 +2661,32 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
 
     if (filter_wd == 1 && filter_ht == 1 && pad_wd == 0 && pad_ht == 0 &&
             stride_wd == 1 && stride_ht == 1) {
+        /* Small maps whose row halves would lose a batch: split the
+         * output channels instead (bit-identical, disjoint outputs). */
+        if (conv_1x1_oc_split_wins(input_dims->channels, output_dims) &&
+                conv_1x1_oc_split(input_dims, input, filter_data, bias,
+                                  output_dims, out_data, conv_params,
+                                  quant_data, ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            return;
+        }
         /* Rows are independent for a stride-1 unpadded 1x1: split them
          * across both cores (bit-identical, disjoint outputs). */
         if (output_dims->height >= 4 &&
                 conv_1x1_split_wins(input_dims->channels, output_dims) &&
                 esp_nn_dual_core_begin()) {
-            const int scratch_size = esp_nn_conv_scratch_size_riscv_pie_impl(
-                    input_dims, filter_dims, output_dims, conv_params);
-            void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
             const uint16_t h0 = output_dims->height / 2;
+            /* The worker runs the 1x1 on the top h0 rows. */
+            const int32_t scratch_size = conv_1x1_scratch_used(
+                    input_dims->channels, output_dims->channels,
+                    output_dims->channels, (int32_t)h0 * output_dims->width);
+            void *wscr = esp_nn_dual_core_scratch(scratch_size + 16);
             if (wscr != NULL && h0 > 0) {
                 conv1x1_pie_mt_job_t job = {
                     .input_dims = *input_dims, .input = input,
                     .filter_data = filter_data, .bias = bias,
                     .output_dims = *output_dims, .out_data = out_data,
                     .conv_params = conv_params, .quant_data = quant_data,
-                    .scratch = wscr,
+                    .scratch = wscr, .out_stride = output_dims->channels,
                 };
                 job.input_dims.height = h0;
                 job.output_dims.height = h0;
@@ -2562,7 +2699,8 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
                     esp_nn_conv_s8_1x1(&in1, input + off * input_dims->channels,
                                        filter_data, bias, &outd1,
                                        out_data + off * output_dims->channels,
-                                       conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+                                       conv_params, quant_data, ESP_NN_SCRATCH_GET(scratch_buffer),
+                                       output_dims->channels);
                     esp_nn_dual_core_wait();
                     esp_nn_dual_core_end();
                     return;
@@ -2572,7 +2710,7 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
         }
         esp_nn_conv_s8_1x1(input_dims, input, filter_data, bias,
                            output_dims, out_data, conv_params, quant_data,
-                           ESP_NN_SCRATCH_GET(scratch_buffer));
+                           ESP_NN_SCRATCH_GET(scratch_buffer), output_dims->channels);
     } else if (pad_wd == 0 && pad_ht == 0 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels >= 128 &&
                (int32_t)filter_wd * filter_ht * input_dims->channels
@@ -2582,10 +2720,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * per-element XACC path below pays a dot setup and a requant per
          * output element, while the batch stages 16 windows once and
          * amortizes both across them. Same accumulation order per output:
-         * bit-identical. */
-        esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data, bias,
-                              output_dims, out_data, conv_params, quant_data,
-                              ESP_NN_SCRATCH_GET(scratch_buffer));
+         * bit-identical. Output rows split across both cores as on the
+         * padded im2col path below. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_im2col, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_im2col(input_dims, input, filter_dims, filter_data,
+                                  bias, output_dims, out_data, conv_params,
+                                  quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (pad_wd == 0 && pad_ht == 0 &&
                filter_wd * input_dims->channels >= 16) {
         /* No-pad, channels large enough for PIE: use direct padded path */
@@ -2607,10 +2751,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * 147 KB 3x3 pad-1 head ran 6.4 c/MAC). Stage the padding once and
          * run the dense OC-panel kernel per tile. Filters that fit L2 stay
          * on im2col, whose contiguous window dot has the higher peak
-         * throughput (32 B/iteration, double-buffered). */
-        esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data, bias,
-                             output_dims, out_data, conv_params, quant_data,
-                             ESP_NN_SCRATCH_GET(scratch_buffer));
+         * throughput (32 B/iteration, double-buffered). Output rows split
+         * across both cores. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_tiled, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data,
+                                 bias, output_dims, out_data, conv_params,
+                                 quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (filter_wd * filter_ht * input_dims->channels >= 16) {
         /* Small in_ch but window_len >= 16: use im2col for zero-waste PIE.
          * Also handles padded cases naturally. */

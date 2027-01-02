@@ -112,9 +112,8 @@ void esp_nn_fully_connected_per_ch_s8_batch_ansi(const int8_t *input_data,
 }
 
 /* The 1x1 scratch formulas do not read the offsets or the activation, so
- * those fields are fixed. The batch count is the convolution height: S3
- * drops its transpose buffer below 8 positions, and PIE pads the input when
- * the channel count is not a multiple of 8. */
+ * those fields are fixed. The batch count is the convolution height. A
+ * shape the 1x1 path never takes gets 0: the batch kernel uses no scratch. */
 int esp_nn_get_fc_batch_scratch_size(int32_t batches, uint16_t row_len,
                                      uint16_t out_ch)
 {
@@ -124,6 +123,10 @@ int esp_nn_get_fc_batch_scratch_size(int32_t batches, uint16_t row_len,
 #ifndef ESP_NN_FC_BATCH_VIA_CONV
     /* No 1x1 path on this target: the plain batch call takes no scratch. */
     return 0;
+#else
+    if (!esp_nn_fc_batch_via_conv_possible(batches, row_len, out_ch)) {
+        return 0;
+    }
 #endif
     const data_dims_t input_dims = {
         .width = 1, .height = batches, .channels = row_len,

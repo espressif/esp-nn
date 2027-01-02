@@ -110,7 +110,6 @@ extern void esp_nn_conv_s8_ansi(const data_dims_t *input_dims,
                                 const quant_data_t *quant_data);
 
 /* 1x1 conv: correct SIMD implementation */
-extern int esp_nn_conv_s8_1x1_scratch_size(int in_channels);
 extern void esp_nn_conv_s8_1x1(const int8_t *input,
                                 const uint16_t input_wd,
                                 const uint16_t input_ht,

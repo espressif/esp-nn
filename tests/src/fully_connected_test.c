@@ -1306,24 +1306,37 @@ void esp_nn_fully_connected_per_ch_s8_batch_1x1_test(void)
         esp_nn_set_conv_preferred_scratch_buf_esp32s3(NULL, 0);
 #endif
         if (cfg[c].scratch_mode != 0) {
-            data_dims_t in_dims = { .width = 1, .height = B, .channels = row_len };
-            data_dims_t filt_dims = { .width = 1, .height = 1, .channels = row_len };
-            data_dims_t out_dims = { .width = 1, .height = B, .channels = out_ch };
-            conv_params_t conv_params = {
-                .in_offset = cfg[c].in_off,
-                .out_offset = out_offset,
-                .stride = { .width = 1, .height = 1 },
-                .padding = { .width = 0, .height = 0 },
-                .dilation = { .width = 1, .height = 1 },
-                .activation = { .min = activation_min, .max = activation_max },
-            };
-            scratch_bytes = esp_nn_get_conv_scratch_size(&in_dims, &filt_dims,
-                                                         &out_dims, &conv_params);
+            /* The size a caller gets for this layer, before the call. */
+            scratch_bytes = esp_nn_get_fc_batch_scratch_size(B, row_len, out_ch);
+#if defined(ESP_NN_FC_BATCH_VIA_CONV)
+            if (expect && scratch_bytes <= 0) {
+                TEST_FAIL("[%s] takes the 1x1 but its size is %d\n",
+                          cfg[c].name, scratch_bytes);
+                goto case_cleanup;
+            }
+#endif
+            if (scratch_bytes <= 0) {
+                /* No size for this shape: pass a conv-sized buffer, so only
+                 * the shape gate can decline the 1x1. */
+                data_dims_t in_dims = { .width = 1, .height = B, .channels = row_len };
+                data_dims_t filt_dims = { .width = 1, .height = 1, .channels = row_len };
+                data_dims_t out_dims = { .width = 1, .height = B, .channels = out_ch };
+                conv_params_t conv_params = {
+                    .in_offset = cfg[c].in_off,
+                    .out_offset = out_offset,
+                    .stride = { .width = 1, .height = 1 },
+                    .padding = { .width = 0, .height = 0 },
+                    .dilation = { .width = 1, .height = 1 },
+                    .activation = { .min = activation_min, .max = activation_max },
+                };
+                scratch_bytes = esp_nn_get_conv_scratch_size(&in_dims, &filt_dims,
+                                                             &out_dims, &conv_params);
+            }
             if (scratch_bytes < 0) {
                 scratch_bytes = 0;
             }
             if (cfg[c].scratch_mode == 2 && scratch_bytes <= 0) {
-                /* ANSI and the generic targets report no workspace, so there
+                /* Targets without the 1x1 path report no workspace, so there
                  * is no short buffer to check. A nonzero size still runs. */
                 TEST_SKIP("[%s] scratch size is 0\n", cfg[c].name);
                 goto case_cleanup;
@@ -1622,29 +1635,151 @@ void esp_nn_fully_connected_per_ch_s8_batch_1x1_test(void)
         const int zero_batch = esp_nn_get_fc_batch_scratch_size(0, row, out_ch);
         const int neg_batch = esp_nn_get_fc_batch_scratch_size(-1, row, out_ch);
         const int zero_row = esp_nn_get_fc_batch_scratch_size(batches, 0, out_ch);
-#ifdef ESP_NN_FC_BATCH_VIA_CONV
+        /* Below the chip's 1x1 floor, with the worker on or off: no
+         * scratch. S3: batch 2 with a 4 KB filter. P4/S31: batch 3. */
+        const int below = esp_nn_get_fc_batch_scratch_size(2, 64, 64);
+        const int below_pie = esp_nn_get_fc_batch_scratch_size(3, 128, 128);
+#if defined(ESP_NN_FC_BATCH_VIA_CONV) && \
+        (defined(CONFIG_IDF_TARGET_ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32S31))
+        /* Batch 3 is below the P4/S31 floor (4 with the worker). */
+        const int want = ref, want_off = ref_off, want_odd = 0;
+        (void) odd_ref;
+        const int want_below_pie = 0;
+#elif defined(ESP_NN_FC_BATCH_VIA_CONV)
         const int want = ref, want_off = ref_off, want_odd = odd_ref;
+        const int want_below_pie = below_pie;
 #else
         /* No 1x1 path, for example ESP32: the getter returns 0 even where
          * the conv getter does not. */
         const int want = 0, want_off = 0, want_odd = 0;
+        const int want_below_pie = 0;
         (void) ref_off;
         (void) odd_ref;
 #endif
         if (ESP_NN_HAS_FC_S8_BATCH_SCRATCH != 1 || got != want || want != want_off ||
                 odd != want_odd || hi != 0 || zero_batch != 0 ||
-                neg_batch != 0 || zero_row != 0) {
-            TEST_FAIL("[fc_scratch_size] got=%d ref=%d odd=%d hi=%d\n",
-                      got, ref, odd, hi);
+                neg_batch != 0 || zero_row != 0 || below != 0 ||
+                below_pie != want_below_pie) {
+            TEST_FAIL("[fc_scratch_size] got=%d ref=%d odd=%d hi=%d below=%d "
+                      "below_pie=%d\n", got, ref, odd, hi, below, below_pie);
 #if defined(CONFIG_NN_OPTIMIZED) && \
         (defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32P4) || \
          defined(CONFIG_IDF_TARGET_ESP32S31))
-        } else if (got <= 0 || odd <= 0) {
-            TEST_FAIL("[fc_scratch_size] expected a workspace, got=%d odd=%d\n",
-                      got, odd);
+        } else if (got <= 0) {
+            TEST_FAIL("[fc_scratch_size] expected a workspace, got=%d\n", got);
+#endif
+#if defined(CONFIG_NN_OPTIMIZED) && defined(CONFIG_IDF_TARGET_ESP32S3)
+        } else if (odd <= 0 || below_pie <= 0) {
+            TEST_FAIL("[fc_scratch_size] expected a workspace, odd=%d "
+                      "below_pie=%d\n", odd, below_pie);
 #endif
         } else {
             TEST_PASS("[fc_scratch_size] got=%d odd=%d\n", got, odd);
+        }
+    }
+
+    /* A layer is sized before the worker starts. A shape that takes the
+     * 1x1 only with the worker gets its scratch while the worker is off,
+     * and that size runs the 1x1 once the worker is on. Targets and
+     * configurations without a worker report 0. */
+    {
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        const int32_t batch = 1;
+        const uint16_t row = 128;
+        const uint16_t out_ch = 256;
+#else
+        /* P4 takes the 1x1 at batch 4 with the worker only for rows under 16. */
+        const int32_t batch = 4;
+        const uint16_t row = 8;
+        const uint16_t out_ch = 192;
+#endif
+        const bool restart = esp_nn_dual_core_active() && !esp_nn_test_worker_shared;
+        if (restart) {
+            esp_nn_test_note_worker_stack();
+            esp_nn_dual_core_disable();
+        }
+        const int off_size = esp_nn_get_fc_batch_scratch_size(batch, row, out_ch);
+        if (restart) {
+            esp_nn_dual_core_enable();
+            if (!esp_nn_dual_core_active()) {
+                TEST_FAIL("[fc_scratch_worker_off] the dual-core worker did not restart\n");
+            }
+        }
+        data_dims_t in_dims = { .width = 1, .height = batch, .channels = row };
+        data_dims_t filt_dims = { .width = 1, .height = 1, .channels = row };
+        data_dims_t out_dims = { .width = 1, .height = batch, .channels = out_ch };
+        conv_params_t conv_params = {
+            .stride = { .width = 1, .height = 1 },
+            .padding = { .width = 0, .height = 0 },
+            .dilation = { .width = 1, .height = 1 },
+            .activation = { .min = -128, .max = 127 },
+        };
+        int want = 0;
+#if defined(ESP_NN_FC_BATCH_VIA_CONV)
+#if ESP_NN_FC_WORKER_POSSIBLE
+        want = esp_nn_get_conv_scratch_size(&in_dims, &filt_dims, &out_dims,
+                                            &conv_params);
+#endif
+#endif
+        (void) in_dims;
+        (void) filt_dims;
+        (void) out_dims;
+        (void) conv_params;
+        if (off_size != want) {
+            TEST_FAIL("[fc_scratch_worker_off] size=%d want=%d\n", off_size, want);
+        } else if (want == 0 || !esp_nn_dual_core_active()) {
+            TEST_PASS("[fc_scratch_worker_off] size=%d\n", off_size);
+        } else {
+            int8_t *in_o = ESP_NN_TEST_ALLOC((size_t) batch * row + 32);
+            int8_t *flt_o = ESP_NN_TEST_ALLOC((size_t) row * out_ch + 32);
+            int8_t *out_o = ESP_NN_TEST_ALLOC((size_t) batch * out_ch + 32);
+            int8_t *ref = ESP_NN_TEST_ALLOC((size_t) batch * out_ch);
+            int32_t *mult = ESP_NN_TEST_ALLOC((size_t) out_ch * sizeof(int32_t));
+            int32_t *shift = ESP_NN_TEST_ALLOC((size_t) out_ch * sizeof(int32_t));
+            void *scratch_raw = ESP_NN_TEST_ALLOC((size_t) off_size + 32);
+            if (!in_o || !flt_o || !out_o || !ref || !mult || !shift ||
+                    !scratch_raw) {
+                TEST_SKIP("[fc_scratch_worker_off] alloc failed\n");
+            } else {
+                int8_t *input = (int8_t *) (((uintptr_t) in_o + 15) & ~(uintptr_t) 15);
+                int8_t *filter = (int8_t *) (((uintptr_t) flt_o + 15) & ~(uintptr_t) 15);
+                int8_t *out = (int8_t *) (((uintptr_t) out_o + 15) & ~(uintptr_t) 15);
+                void *scratch = (void *) (((uintptr_t) scratch_raw + 15) & ~(uintptr_t) 15);
+                for (int i = 0; i < batch * row; i++) {
+                    input[i] = (int8_t) (rand() & 0xff);
+                }
+                for (int i = 0; i < row * out_ch; i++) {
+                    filter[i] = (int8_t) (rand() & 0xff);
+                }
+                for (int i = 0; i < out_ch; i++) {
+                    mult[i] = 0x40000000 + (rand() & 0xfffff);
+                    shift[i] = -8;
+                }
+                for (int b = 0; b < batch; b++) {
+                    esp_nn_fully_connected_per_ch_s8_ansi(input + b * row, 3, row,
+                            filter, 0, NULL, ref + b * out_ch, out_ch, -2,
+                            shift, mult, -128, 127);
+                }
+                memset(out, 0x55, (size_t) batch * out_ch);
+                const int took = FC_1X1_VIA_CONV(input, 3, row, filter, 0, NULL,
+                        out, out_ch, -2, shift, mult, -128, 127, batch,
+                        scratch, (size_t) off_size);
+                const int mismatch = memcmp(out, ref, (size_t) batch * out_ch);
+                if (took != 1 || mismatch != 0) {
+                    TEST_FAIL("[fc_scratch_worker_off] size=%d took=%d mismatch=%d\n",
+                              off_size, took, mismatch != 0);
+                } else {
+                    TEST_PASS("[fc_scratch_worker_off] size=%d ran the 1x1\n",
+                              off_size);
+                }
+            }
+            free(in_o);
+            free(flt_o);
+            free(out_o);
+            free(ref);
+            free(mult);
+            free(shift);
+            free(scratch_raw);
         }
     }
 }
