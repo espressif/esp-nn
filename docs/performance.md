@@ -54,6 +54,28 @@ Each value is the median of 9 bench_app runs.
 
 The ESP32-C3 rows come from an ESP32-C3 at 160 MHz, ESP-IDF v6.0.3, median of 9 runs.
 
+### Convolution on Two Cores
+
+ESP32-P4 layers of MobileNetV2 and YOLO sizes. Cores is how many cores run the optimized kernel. Two cores means after `esp_nn_dual_core_enable()`.
+
+| Chip | Data info | ANSI C | Optimized | Ratio | Cores | Memory |
+| ---- | --------- | -----: | --------: | ----: | ----: | ------ |
+| ESP32-P4 | input(7,7), filter(960x1x1x160), pad(0,0), stride(1,1) | 85144777 | 2123627 | 40.09 | 1 | External |
+| ESP32-P4 | input(7,7), filter(960x1x1x160), pad(0,0), stride(1,1) | 85141811 | 1470524 | 57.90 | 2 | External |
+| ESP32-P4 | input(7,7), filter(1280x1x1x320), pad(0,0), stride(1,1) | 219586077 | 4789539 | 45.85 | 1 | External |
+| ESP32-P4 | input(7,7), filter(1280x1x1x320), pad(0,0), stride(1,1) | 219590897 | 3428392 | 64.05 | 2 | External |
+| ESP32-P4 | input(10,10), filter(256x3x3x128), pad(0,0), stride(1,1) | 203601674 | 3615822 | 56.31 | 1 | External |
+| ESP32-P4 | input(10,10), filter(256x3x3x128), pad(0,0), stride(1,1) | 203599775 | 2865414 | 71.05 | 2 | External |
+| ESP32-P4 | input(40,40), filter(128x3x3x64), pad(0,0), stride(2,2), SAME | 242937207 | 3476457 | 69.88 | 1 | External |
+| ESP32-P4 | input(40,40), filter(128x3x3x64), pad(0,0), stride(2,2), SAME | 242935616 | 2331030 | 104.22 | 2 | External |
+| ESP32-P4 | input(20,20), filter(64x3x3x64), pad(1,1), stride(1,1) | 116592632 | 1460591 | 79.83 | 1 | External |
+| ESP32-P4 | input(20,20), filter(64x3x3x64), pad(1,1), stride(1,1) | 116612361 | 1063403 | 109.66 | 2 | External |
+| ESP32-P4 | input(14,14), filter(128x3x3x128), pad(1,1), stride(1,1) | 274668087 | 9655012 | 28.45 | 1 | External |
+| ESP32-P4 | input(14,14), filter(128x3x3x128), pad(1,1), stride(1,1) | 274691359 | 5145715 | 53.38 | 2 | External |
+
+- ESP32-P4 revision v3.2 at 400 MHz, ESP-IDF v6.1. Each value is the mean of two bench_app runs, which differ by under 2%.
+- The two cores share one L1 data cache. Two-core times move by up to about 17% with where the buffers land in it. The 20x20 layer took 0.89 to 1.06 million cycles across heap layouts.
+
 ## Depthwise Convolution
 
 | Chip | Data info | ANSI C | Optimized | Ratio | Memory |

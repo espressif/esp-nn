@@ -13,7 +13,12 @@
 #include <inttypes.h>
 
 #include <esp_nn.h>
+#include <esp_nn_multicore.h>
 #include "test_utils.h"
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+#include "esp_heap_caps.h"
+#endif
 
 /* Scratch guard: sized to absorb an overflow, not just detect it */
 #define SCRATCH_GUARD_SZ    (32 * 1024)
@@ -1553,7 +1558,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 131; itr++) {
+    for (int itr = 0; itr < 139; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2649,6 +2654,53 @@ void esp_nn_conv_s8_test()
             stride_wd = 1; stride_ht = 1;
             out_offset = 127; activation_min = -128; activation_max = 127;
             break;
+        case 131: // 7x5, in_ch 24, 40 outputs: on two cores a channel split
+                  // (24 + 16 channels), as the row halves would lose a batch
+            in_wd = 7; in_ht = 5; in_channels = 24; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 132: P4/S31 3x3 no-pad conv on the im2col batch: output rows
+         * split across both cores */
+        case 132: // no pad, stride 2, 19x19x16 to 9x9x32: 9 rows split 4 + 5
+            in_wd = 19; in_ht = 19; in_channels = 16; out_channels = 32;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 2; stride_ht = 2;
+            break;
+        case 133: // pad 1, 9x7x256 to 9x7x64, 147 KB filter (tiled): 7 rows split 3 + 4
+            in_wd = 9; in_ht = 7; in_channels = 256; out_channels = 64;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 134-135: P4/S31 1x1 splits whose worker stages its whole slice
+         * (panel-major): the worker scratch must hold that staging */
+        case 134: // 7x7x160 to 320: channel split, 160 channels each
+            in_wd = 7; in_ht = 7; in_channels = 160; out_channels = 320;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 135: // 10x10x64 to 512: rows split 5 + 5
+            in_wd = 10; in_ht = 10; in_channels = 64; out_channels = 512;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 136: // 3x3 no pad, 6x6x272 to 4x4x32: a 2448-tap window takes
+                  // the direct path, its 4 rows split 2 + 2
+            in_wd = 6; in_ht = 6; in_channels = 272; out_channels = 32;
+            filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        /* 137-138: P4/S31 padded 3x3 im2col on small maps, rows split */
+        case 137: // pad 1, 5x5x16 to 24: a 25-pixel map, halves of 10 and 15 pixels
+            in_wd = 5; in_ht = 5; in_channels = 16; out_channels = 24;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
+        case 138: // pad 1, 4x4x320 to 16: a 2880-tap window never batches
+            in_wd = 4; in_ht = 4; in_channels = 320; out_channels = 16;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2820,6 +2872,12 @@ void esp_nn_conv_s8_test()
             out_shift[11] = -22;
         }
 
+        /* Case 131: a channel past the fast requant in the caller's half
+         * of the channel split, so only that half takes the mixed path */
+        if (itr == 131) {
+            out_shift[29] = -22;
+        }
+
         /* Cases 125-126: 3x3 channels outside the vector requant */
         if (itr == 125) {
             bias[5] = -1073741824; out_shift[5] = -23;
@@ -2973,6 +3031,27 @@ void esp_nn_conv_s8_test()
         memset(out_data_c, 0x11, out_size);
         memset(out_data_opt, 0x5a, out_size);
 
+#if ESP_NN_DUAL_CORE_SUPPORTED
+        /* Cases 131-138 split across both cores. Restart the worker so it
+         * has no scratch yet: a request smaller than the worker's use then
+         * overruns its buffer, instead of reusing a larger one. */
+        bool split_expected = false;
+        uint32_t worker_jobs = 0;
+        if (itr >= 131 && esp_nn_dual_core_active() &&
+                !esp_nn_test_worker_shared) {
+            esp_nn_test_note_worker_stack();
+            esp_nn_dual_core_disable();
+            esp_nn_dual_core_enable();
+            if (!esp_nn_dual_core_active()) {
+                TEST_FAIL("[%3d] the dual-core worker did not restart\n", itr);
+                goto conv_s8_cleanup;
+            }
+#if CONFIG_IDF_TARGET_ESP32P4
+            split_expected = true;
+#endif
+        }
+#endif
+
         /* enable profiler */
         profile_c_start();
 
@@ -2982,6 +3061,10 @@ void esp_nn_conv_s8_test()
 
         profile_c_end();
         profile_opt_start();
+#if ESP_NN_DUAL_CORE_SUPPORTED
+        /* profile_opt_start() runs a job on the worker too: count from here. */
+        worker_jobs = esp_nn_test_worker_jobs;
+#endif
 
         /* Optimized function */
         esp_nn_conv_s8(&input_dims, input, &filter_dims, filter_data,
@@ -2989,6 +3072,20 @@ void esp_nn_conv_s8_test()
 
         /* disable profiler */
         profile_opt_end();
+
+#if ESP_NN_DUAL_CORE_SUPPORTED
+        /* A dual-core worker that writes past its scratch shows up here,
+         * not at a later free. */
+        if (itr >= 131 && !heap_caps_check_integrity_all(true)) {
+            TEST_FAIL("[%3d] heap corrupted\n", itr);
+            goto conv_s8_cleanup;
+        }
+        /* The one-core path gives the same bytes: check that it split. */
+        if (split_expected && esp_nn_test_worker_jobs == worker_jobs) {
+            TEST_FAIL("[%3d] no job ran on the dual-core worker\n", itr);
+            goto conv_s8_cleanup;
+        }
+#endif
 
         for (int i = 0; scratch_front && i < 18; i++) {
             if (scratch_front[i] != (int8_t) 0xA5) {
@@ -3058,5 +3155,15 @@ void esp_nn_conv_s8_test()
     run_conv_gate_cases();
 #if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
     run_conv_no_scratch_cases();
+#endif
+#if ESP_NN_DUAL_CORE_SUPPORTED
+    /* The split cases grow the worker scratch, which stays in internal RAM
+     * until the worker stops. Restart the worker so later suites do not run
+     * with that scratch held. */
+    if (esp_nn_dual_core_active() && !esp_nn_test_worker_shared) {
+        esp_nn_test_note_worker_stack();
+        esp_nn_dual_core_disable();
+        esp_nn_dual_core_enable();
+    }
 #endif
 }

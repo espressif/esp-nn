@@ -6,6 +6,8 @@
 
 #include <stdio.h>
 
+#include "sdkconfig.h"
+
 #include <esp_nn.h>
 
 #include "bench_ops.h"
@@ -26,6 +28,21 @@ static const conv_shape_t s_shapes[] = {
     /* TFLite SAME, stride 2: the trailing padding is implicit. */
     {  8,  8, 16, 16, 3, 3, 2, 0, 4, 4, BENCH_MEM_INT },
 };
+
+#if CONFIG_IDF_TARGET_ESP32P4
+/* Layers of MobileNetV2 and YOLO sizes that split across both cores:
+ * 1x1 by output channels, 3x3 im2col by rows, and padded 3x3 by rows. */
+static const conv_shape_t s_dual_shapes[] = {
+    {  7,  7, 160,  960, 1, 1, 1, 0, 0, 0, BENCH_MEM_EXT },
+    {  7,  7, 320, 1280, 1, 1, 1, 0, 0, 0, BENCH_MEM_EXT },
+    { 10, 10, 128,  256, 3, 3, 1, 0, 0, 0, BENCH_MEM_EXT },
+    { 40, 40,  64,  128, 3, 3, 2, 0, 20, 20, BENCH_MEM_EXT },
+    /* Padded 3x3, a 36 KB filter: the padded im2col path. */
+    { 20, 20,  64,   64, 3, 3, 1, 1, 0, 0, BENCH_MEM_EXT },
+    /* Padded 3x3, a 144 KB filter (above 96 KB): the tiled path. */
+    { 14, 14, 128,  128, 3, 3, 1, 1, 0, 0, BENCH_MEM_EXT },
+};
+#endif
 
 typedef struct {
     data_dims_t in_dims, f_dims, out_dims;
@@ -54,7 +71,10 @@ static const bench_variant_t s_variants[] = {
     { "esp_nn", conv_opt },
 };
 
-static void run_shape(const conv_shape_t *s)
+/* note is appended only for the worker-on pass, so the other cases keep their
+ * seeds. irqs_on times the optimized call with interrupts on: the split wakes
+ * the caller through a semaphore. The reference call still masks them. */
+static void run_shape(const conv_shape_t *s, const char *note, bool irqs_on)
 {
     const int out_wd = s->out_wd ? s->out_wd : (s->in_wd + 2 * s->pad - s->f_wd) / s->stride + 1;
     const int out_ht = s->out_ht ? s->out_ht : (s->in_ht + 2 * s->pad - s->f_ht) / s->stride + 1;
@@ -80,10 +100,13 @@ static void run_shape(const conv_shape_t *s)
     /* Scratch sits with the tensors. With mem=ext that is PSRAM, as in a TFLite
      * Micro arena in PSRAM; the S3 preferred-scratch hooks stay unset. */
     void *scratch = scratch_size > 0 ? bench_alloc(scratch_size, s->mem) : NULL;
-    char shape[96];
-    snprintf(shape, sizeof(shape), "input %dx%dx%d, filter %dx%dx%dx%d, pad %d, stride %d",
-             s->in_wd, s->in_ht, s->in_ch, s->out_ch, s->f_wd, s->f_ht, s->in_ch,
-             s->pad, s->stride);
+    char shape[112];
+    int n = snprintf(shape, sizeof(shape), "input %dx%dx%d, filter %dx%dx%dx%d, pad %d, stride %d",
+                     s->in_wd, s->in_ht, s->in_ch, s->out_ch, s->f_wd, s->f_ht, s->in_ch,
+                     s->pad, s->stride);
+    if (note && n > 0 && n < (int) sizeof(shape)) {
+        snprintf(shape + n, sizeof(shape) - n, ", %s", note);
+    }
 
     if (in0 && in1 && filter && bias && mult && shift && (scratch_size <= 0 || scratch)) {
         bench_seed_case("conv", shape);
@@ -104,6 +127,7 @@ static void run_shape(const conv_shape_t *s)
             .out_size = (size_t) out_wd * out_ht * s->out_ch,
             .ref = conv_ref, .variants = s_variants,
             .n_variants = sizeof(s_variants) / sizeof(s_variants[0]), .ctx = &c,
+            .irqs_on = irqs_on,
         };
         bench_run(&bc);
         esp_nn_set_conv_scratch_buf(NULL);
@@ -122,6 +146,18 @@ static void run_shape(const conv_shape_t *s)
 void bench_conv(void)
 {
     for (int i = 0; i < (int) (sizeof(s_shapes) / sizeof(s_shapes[0])); i++) {
-        run_shape(&s_shapes[i]);
+        run_shape(&s_shapes[i], NULL, false);
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    /* Each shape on one core, then with the worker on. The worker is off
+     * again before the kernels that follow. */
+    for (int i = 0; i < (int) (sizeof(s_dual_shapes) / sizeof(s_dual_shapes[0])); i++) {
+        run_shape(&s_dual_shapes[i], NULL, false);
+        esp_nn_dual_core_enable();
+        if (esp_nn_dual_core_active()) {
+            run_shape(&s_dual_shapes[i], "worker on", true);
+        }
+        esp_nn_dual_core_disable();
+    }
+#endif
 }
