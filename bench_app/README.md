@@ -13,13 +13,18 @@ idf.py -p PORT flash monitor
 
 ESP32-S31 is a preview target on IDF master: `idf.py --preview set-target esp32s31`.
 
-The run takes a few seconds. Per case and kernel variant it:
+The run takes about 70 seconds on ESP32-P4. Per case and kernel variant it:
 - computes the expected output of two input sets with the ANSI reference;
 - times the reference and the variant, 9 calls each with the input sets alternating, and keeps
   the fastest call after the first;
 - checks every output against the reference, and the guard bytes around the output.
 
-Timing runs on one core. Interrupts are off during each call, except the worker-on passes. The dual-core worker stays off, except on S3 and P4: the fully connected 384×512 shape runs once more with the worker on, and each batched fully connected shape runs once more with the worker on. Those optimized calls leave interrupts on, because a split wakes the caller through a semaphore. Their reference calls still have interrupts off. The worker is turned off again after each of those passes, before the cases that follow.
+Timing runs on one core. Interrupts are off during each call, except the worker-on passes. The dual-core worker stays off, except for these cases:
+- The fully connected 384×512 shape runs once more on S3 and P4 with the worker on.
+- Each batched fully connected shape runs once more on S3 and P4 with the worker on.
+- On P4, six convolution shapes run once more with the worker on. They split by output channels (1x1) or by rows (3x3 im2col, padded 3x3 im2col and the padded tiled path).
+
+In these cases the optimized call leaves interrupts on, because the split wakes the caller through a semaphore. The reference call still has interrupts off. The worker is turned off again after each of them, before the cases that follow.
 
 ## Output
 
@@ -54,8 +59,10 @@ worker off, and on S3 and P4 a second line whose shape says `worker on`.
 The batched fully connected rows are the same: one line with the worker off,
 and on S3 and P4 a second line whose shape says `worker on`. On a worker-on
 line the optimized cycles are timed with interrupts left on. The reference
-cycles still have interrupts off. An S3 or P4 run reports 50 cases. S31 does
-not run the 384×512 lines or the worker-on batch lines, so it reports 40.
+cycles still have interrupts off. An S3 run reports 50 cases. S31 does not
+run the 384×512 lines or the worker-on batch lines, so it reports 40. P4 also
+runs the six dual-core convolution shapes, each on one core and with the
+worker on, so it reports 62.
 
 ## Adding a Case or a Variant
 
