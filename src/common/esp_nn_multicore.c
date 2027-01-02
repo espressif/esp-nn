@@ -72,6 +72,11 @@ static StaticTask_t *s_tcb;
 static void (*volatile s_fn)(void *);
 static void *volatile s_arg;
 
+#ifdef ESP_NN_TEST_HOOKS
+/* Test builds only: jobs the worker has finished. */
+volatile uint32_t esp_nn_test_worker_jobs;
+#endif
+
 /* Private scratch for the worker's kernel slice, grown on demand. */
 static void *s_worker_scratch;
 static int s_worker_scratch_size;
@@ -91,6 +96,9 @@ static void esp_nn_worker_main(void *unused)
             ESP_NN_PIE_ENABLE();
 #endif
             fn(arg);
+#ifdef ESP_NN_TEST_HOOKS
+            esp_nn_test_worker_jobs++;
+#endif
         }
         xSemaphoreGive(s_done);
     }

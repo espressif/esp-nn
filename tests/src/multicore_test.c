@@ -124,8 +124,10 @@ void esp_nn_dual_core_test(void)
     TaskHandle_t task = xTaskCreateStaticPinnedToCore(contender, "nn_contender", CONTENDER_STACK,
                                                       buf, uxTaskPriorityGet(NULL), stack, tcb,
                                                       xPortGetCoreID());
+    esp_nn_test_worker_shared = 1;
     esp_nn_depthwise_conv_s8_test();
     esp_nn_conv_s8_test();
+    esp_nn_test_worker_shared = 0;
     contender_stop = true;
     while (!contender_done) {
         vTaskDelay(1);
@@ -142,14 +144,13 @@ void esp_nn_dual_core_test(void)
     }
     (void) task;
 
-    /* The worker's lowest free stack since softmax_dual_core_s8 restarted
-     * it. That suite already printed the mark covering the earlier suites.
-     * disable() deletes the task, so read it first. */
+    /* The worker's lowest free stack over the suites so far, including
+     * the workers that earlier suites restarted. */
+    esp_nn_test_note_worker_stack();
 #ifdef CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE
-    TaskHandle_t worker = xTaskGetHandle("esp_nn_worker");
-    if (worker != NULL) {
+    if (esp_nn_test_worker_stack_min != UINT32_MAX) {
         printf("WORKER_STACK: min_free=%u of %u bytes\n",
-               (unsigned)uxTaskGetStackHighWaterMark(worker),
+               (unsigned)esp_nn_test_worker_stack_min,
                (unsigned)CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE);
     }
 #endif
@@ -166,6 +167,7 @@ void esp_nn_dual_core_test(void)
         return;
     }
     esp_nn_depthwise_conv_s8_test();   /* allocates the worker scratch */
+    esp_nn_test_note_worker_stack();
     esp_nn_dual_core_disable();
     const size_t heap_after = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     if (heap_after != heap_before) {
