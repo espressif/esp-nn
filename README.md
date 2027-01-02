@@ -54,14 +54,14 @@ All kernels and shapes, with cycle counts and the setup per chip, are in
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 10898ms        | 155ms       | 132ms                  |
+    | ESP32-P4 | 400MHz   | 10898ms        | 146ms       | 121ms                  |
     | ESP32-S3 | 240MHz   | 26620ms        | 329ms       | 260ms                  |
 
   * **YOLO11n** (INT8 quantized, 192x192x3, 80 classes, object detection)
 
     | Chip     | CPU Freq | without ESP-NN | with ESP-NN | with ESP-NN, dual core |
     | -------- | -------- | -------------- | ----------- | ---------------------- |
-    | ESP32-P4 | 400MHz   | 51180ms        | 318ms       | 254ms                  |
+    | ESP32-P4 | 400MHz   | 51180ms        | 276ms       | 215ms                  |
     | ESP32-S3 | 240MHz   | 130655ms       | 722ms       | 568ms                  |
 
 > **Note**:

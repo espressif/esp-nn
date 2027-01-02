@@ -14,6 +14,11 @@ Each merge request adds its line under `[Unreleased]`. The release merge request
 
 - Convolution on RISC-V: the generic kernel computes four output channels at a time. ESP32-C2, C3, C5, C6 and H2 use it for every convolution. ESP32-P4 and ESP32-S31 use it for small filter windows and for the last output rows of some convolutions.
 - ESP32-P4 and ESP32-S31: 1x1 and 3x3 im2col convolutions are faster on one core, by 5% to 26% on the ESP32-P4 `bench_app` shapes, and by up to 46% on larger MobileNetV2 and YOLO11n layer sizes. A filter larger than the L2 cache is read once per layer, and the requantization runs on PIE.
+- ESP32-P4: after `esp_nn_dual_core_enable()`, more convolution layers split across both cores:
+  - small 1x1 maps by output channels, so each core reads half of the filter;
+  - the 3x3 im2col batch without padding, by rows;
+  - the padded 3x3 tiled path, by rows.
+- ESP32-P4: small 3x3 im2col maps and 16-pixel 1x1 maps with a small filter now stay on one core, where they are faster.
 
 ### Changed
 
