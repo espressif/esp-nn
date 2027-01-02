@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 135; itr++) {
+    for (int itr = 0; itr < 136; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2661,6 +2661,11 @@ void esp_nn_conv_s8_test()
             in_wd = 19; in_ht = 19; in_channels = 16; out_channels = 32;
             filter_ht = 3; filter_wd = 3; pad_wd = 0; pad_ht = 0;
             stride_wd = 2; stride_ht = 2;
+            break;
+        case 133: // pad 1, 9x7x256 to 9x7x64, 147 KB filter (tiled): 7 rows split 3 + 4
+            in_wd = 9; in_ht = 7; in_channels = 256; out_channels = 64;
+            filter_ht = 3; filter_wd = 3; pad_wd = 1; pad_ht = 1;
+            stride_wd = 1; stride_ht = 1;
             break;
         default: // ch % 8 == 0
             in_wd = 8;

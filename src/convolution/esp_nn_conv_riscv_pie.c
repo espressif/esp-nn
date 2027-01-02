@@ -2743,10 +2743,16 @@ void esp_nn_conv_s8_riscv_pie(const data_dims_t *input_dims,
          * 147 KB 3x3 pad-1 head ran 6.4 c/MAC). Stage the padding once and
          * run the dense OC-panel kernel per tile. Filters that fit L2 stay
          * on im2col, whose contiguous window dot has the higher peak
-         * throughput (32 B/iteration, double-buffered). */
-        esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data, bias,
-                             output_dims, out_data, conv_params, quant_data,
-                             ESP_NN_SCRATCH_GET(scratch_buffer));
+         * throughput (32 B/iteration, double-buffered). Output rows split
+         * across both cores. */
+        if (!conv_pie_rows_split(esp_nn_conv_s8_tiled, input_dims, input,
+                                 filter_dims, filter_data, bias, output_dims,
+                                 out_data, conv_params, quant_data,
+                                 ESP_NN_SCRATCH_GET(scratch_buffer))) {
+            esp_nn_conv_s8_tiled(input_dims, input, filter_dims, filter_data,
+                                 bias, output_dims, out_data, conv_params,
+                                 quant_data, ESP_NN_SCRATCH_GET(scratch_buffer));
+        }
     } else if (filter_wd * filter_ht * input_dims->channels >= 16) {
         /* Small in_ch but window_len >= 16: use im2col for zero-waste PIE.
          * Also handles padded cases naturally. */
