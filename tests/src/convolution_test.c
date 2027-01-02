@@ -1553,7 +1553,7 @@ void esp_nn_conv_s8_test()
     uint16_t pad_wd, pad_ht, stride_wd, stride_ht;
 
     printf("\n######## Running %s ##########\n", __FUNCTION__);
-    for (int itr = 0; itr < 131; itr++) {
+    for (int itr = 0; itr < 134; itr++) {
         int8_t *scratch_front = NULL; /* case 59: guard band before scratch */
         /* Reset quant params to defaults each iteration */
         input_offset = 5;
@@ -2649,6 +2649,12 @@ void esp_nn_conv_s8_test()
             stride_wd = 1; stride_ht = 1;
             out_offset = 127; activation_min = -128; activation_max = 127;
             break;
+        case 131: // 7x5, in_ch 24, 40 outputs: on two cores a channel split
+                  // (24 + 16 channels), as the row halves would lose a batch
+            in_wd = 7; in_ht = 5; in_channels = 24; out_channels = 40;
+            filter_ht = 1; filter_wd = 1; pad_wd = 0; pad_ht = 0;
+            stride_wd = 1; stride_ht = 1;
+            break;
         default: // ch % 8 == 0
             in_wd = 8;
             in_ht = 8;
@@ -2818,6 +2824,12 @@ void esp_nn_conv_s8_test()
              * step, so the channel is not a constant. */
             bias[11] = 1 << 21;
             out_shift[11] = -22;
+        }
+
+        /* Case 131: a channel past the fast requant in the caller's half
+         * of the channel split, so only that half takes the mixed path */
+        if (itr == 131) {
+            out_shift[29] = -22;
         }
 
         /* Cases 125-126: 3x3 channels outside the vector requant */
